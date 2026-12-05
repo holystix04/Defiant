@@ -68,7 +68,7 @@ Epic's UT 432 public source (`tools/setup_references`) shows how Epic wrote the 
 - GCC 13+ and Clang 17+, CMake 3.25+, `ninja`, `git`, Python 3.11+, `xvfb-run`, `setarch` (util-linux) and `7z`;
 - `wine`, for the MSVC builds and the retail executable;
 - msitools (`msiextract`), which `tools/setup_msvc` needs to unpack the Windows SDK;
-- glslang (`glslangValidator`) 14+, which compiles VulkanDrv's shaders, and Mesa's lavapipe (`lvp_icd.json`), on which the tests run Vulkan.
+- glslang (`glslangValidator`) 14+, which compiles VulkanDrv's shaders, and Mesa's lavapipe (Arch's `vulkan-swrast`, Debian's and Fedora's `mesa-vulkan-drivers`), on which the tests run Vulkan; a test run that needs Vulkan stops without it, unless `VK_DRIVER_FILES` names another driver.
 
 Caches live under `~/.cache/defiant/` (override with `DEFIANT_CACHE`).
 

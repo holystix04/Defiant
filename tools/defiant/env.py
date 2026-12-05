@@ -83,16 +83,48 @@ def msvc_wine_env() -> dict[str, str]:
 
 # Vulkan on the CPU, Mesa's lavapipe, so that the tests' frames don't depend
 # on the machine's GPU (as the references, from wined3d on llvmpipe, don't).
-LAVAPIPE = Path("/usr/share/vulkan/icd.d/lvp_icd.json")
+# Its manifest's name differs between distributions: lvp_icd.json on Arch,
+# lvp_icd.x86_64.json on Debian, Ubuntu and Fedora.
+LAVAPIPE_DIRS = ("/usr/share/vulkan/icd.d", "/usr/local/share/vulkan/icd.d", "/etc/vulkan/icd.d")
+LAVAPIPE_NAMES = ("lvp_icd.json", "lvp_icd.x86_64.json")
+
+
+def lavapipe() -> Path | None:
+    """Lavapipe's Vulkan driver manifest, if it is installed."""
+    for folder in LAVAPIPE_DIRS:
+        for name in LAVAPIPE_NAMES:
+            path = Path(folder) / name
+            if path.is_file():
+                return path
+    return None
+
+
+def use_lavapipe(env: dict[str, str], *, required: bool) -> None:
+    """Point the Vulkan loader at lavapipe, unless VK_DRIVER_FILES (or the
+    older VK_ICD_FILENAMES) already names a driver, which is how a run picks
+    another one on purpose. Without lavapipe the loader would take the GPU,
+    and the tests would compare another driver's frames without saying so;
+    where the run needs Vulkan (required), that stops it instead."""
+    if "VK_DRIVER_FILES" in env or "VK_ICD_FILENAMES" in env:
+        return
+    found = lavapipe()
+    if found:
+        env["VK_DRIVER_FILES"] = str(found)
+    elif required:
+        names = ", ".join(f"{d}/{n}" for d in LAVAPIPE_DIRS for n in LAVAPIPE_NAMES)
+        sys.exit("error: the tests run Vulkan on Mesa's lavapipe, which isn't installed "
+                 f"(none of {names}).\n"
+                 "Install it (Arch: vulkan-swrast; Debian, Ubuntu and Fedora: mesa-vulkan-drivers), "
+                 "or set VK_DRIVER_FILES to the driver to run on instead.")
 
 
 def game_wine_env() -> dict[str, str]:
     """The environment for running the game: its own prefix, so game runs
-    never touch the compiler's, and Vulkan on lavapipe unless
-    VK_DRIVER_FILES says otherwise."""
+    never touch the compiler's, and Vulkan on lavapipe where it is installed
+    (the retail executable, and the tools that only set up the prefix, need
+    no Vulkan; harness.game_env insists on it where the run does)."""
     env = _wine_base(GAME_WINEPREFIX)
-    if LAVAPIPE.is_file() and "VK_DRIVER_FILES" not in env:
-        env["VK_DRIVER_FILES"] = str(LAVAPIPE)
+    use_lavapipe(env, required=False)
     return env
 
 
