@@ -6,7 +6,7 @@ The decompilation is complete: every function of every binary matched the origin
 
 ## The Plan
 
-[`docs/PLAN.md`](docs/PLAN.md) is the agreed plan: goal, scope, architecture, install model, phases, tests, and the decision log (M1–M72). Read it before starting any task. Change it only in a PR.
+[`docs/PLAN.md`](docs/PLAN.md) is the agreed plan: goal, scope, architecture, install model, phases, tests, and the decision log (M1–M78). Read it before starting any task. Change it only in a PR.
 
 Key facts:
 - **The source is Unreal Engine 1 build 338**, an **8-bit (ANSI) build**, and `TCHAR` stays `char` (M17).

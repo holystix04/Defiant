@@ -2,7 +2,7 @@
 
 Agreed 2026-11-28. It replaces the decompilation plan of 2026-11-20, which is complete: every function of every in-scope binary matched the original, and that byte-accurate decompilation is kept in a separate repository.
 
-This plan covers what comes next: moving the source to modern toolchains, 64-bit Windows and Linux, and a Vulkan renderer. Each decision has a number (M1–M72), listed in [§13](#13-decision-log). To change a decision, edit this file in a PR.
+This plan covers what comes next: moving the source to modern toolchains, 64-bit Windows and Linux, and a Vulkan renderer. Each decision has a number (M1–M78), listed in [§13](#13-decision-log). To change a decision, edit this file in a PR.
 
 Comments in `tools/` and `config/` that cite `PLAN.md §n` or `Qn` refer to the decompilation plan. That plan is in the git history before this file replaced it, and in the matching repository. Phase 2 removes or updates those comments, along with most of the tools they appear in.
 
@@ -458,6 +458,7 @@ The new settings live in the ini (§5); the player's `README.txt` lists them.
 
 | Risk | Mitigation |
 |---|---|
+| Ray-traced shadows' light model differs from `UnLight.cpp`'s, leaving light inside a shadow or dark fringes around it (M78) | The shader ports `UnLight.cpp`'s functions rather than approximating them; `RTDEBUG` and the reviewed `shots-rt` references; animated effects stay unshadowed until ported |
 | Moving bytecode to object indices misses a pointer site, and script crashes or silently misbehaves | Replay tests over the main systems. `XFER` and every `Stack.ReadObject`-style read go through one index reader (M58) |
 | Native and script layouts disagree on 64-bit | `UClass::Link` checks every native class's size, and the offsets of the classes `gen_classes` writes, at every start (M57) |
 | The switch from x87 to SSE changes gameplay (C3D notes say the order of terms decides rounding) | Replay tolerances, plus the first-divergence report. Where gameplay depends on the result, fix it deliberately and record the choice |
@@ -473,9 +474,76 @@ The new settings live in the ini (§5); the player's `README.txt` lists them.
 - **The settings UI:** expand the launcher, or write our own native settings overlay (M34).
 - **Render.dll's pipeline:** GPU-side visibility, batching, dynamic lighting (M4).
 - **SIMD** where profiling shows a need (M14).
-- **Opt-in visual upgrades** (M2).
+- **Opt-in visual upgrades** (M2). The first is ray-traced shadows (M78, below); each later one is a decision of its own.
 - **Packaging beyond the archives** (M5, M72): installers, Flatpak or AppImage, signing.
 - **More platforms** (macOS, aarch64) (M3).
+
+### Ray-traced shadows (M78)
+
+The first opt-in visual upgrade. **It adds shadows to the original lighting and replaces none of it:** the light maps `UnLight.cpp` builds and the meshes' per-vertex light stay as they are.
+
+**What it adds.** The original has three gaps:
+- actors and movers cast no shadows;
+- dynamic and moving lights shine through walls;
+- a mesh's lights are visible to it or not as a whole (one `LineCheck` from its centre, every 16 frames).
+
+With `RayTracedShadows` on, the first two cast shadows, and meshes are shadowed pixel by pixel.
+
+**How.**
+- **Shadows by subtraction.**
+  - Each pixel already has every light's full contribution, in its light map or its vertex colour.
+  - The shader computes the contribution of the surface's or actor's **4 strongest lights** without occlusion. It uses `UnLight.cpp`'s falloff and spatial functions, with each light's colour for the frame from the CPU, so `LightType`'s flicker and pulse come along.
+  - It traces **one hard shadow ray per light** (UE1's lights are points), and subtracts what is blocked, clamped at 0.
+  - **Shape effects** (None, Spotlight, StaticSpot, Cylinder, NonIncidence, Unidirectional, Shell and the like) are ported. **Animated ones** (Disco, Searchlight, Rotor, Interference, Shock, WateryShimmer and the like) stay unshadowed.
+- **What blocks light.**
+  - Rays from **static lights to BSP** test only actors and movers, since the baked shadow bits already cover the world. All other rays test everything.
+  - Solid BSP, movers and meshes block light. **Masked surfaces are alpha-tested.** Translucent, modulated and invisible surfaces don't block light.
+- **Where the scene comes from.** The device sees only clipped polygons in camera space, so `URenderDevice` gains optional hooks beside `SetSceneNode`:
+  - the level's BSP and movers when a level loads;
+  - each frame, the meshes Render has already animated (turned back into world space with `Frame->Uncoords`) and the lights.
+  - Render calls them only when the device has ray tracing on. They add no data, so no layout script sees changes.
+  - HardwareDrv gathers the scene, independent of the API, and VulkanDrv builds the acceleration structures (the world's at load, the meshes' refitted, the top level rebuilt each frame) and traces with inline ray queries.
+  - Mirrors, warp zones and the sky zone need nothing of their own: every frame traces in world space against one level.
+- **What Render changes, only with the setting on.** The meshes' `LineCheck` visibility is skipped, since subtraction can't restore light that was never added. The projected blob shadows (`bActorShadows`, `FindBrightest`) aren't drawn.
+
+**Where it runs.**
+- **VulkanDrv only**, on hardware ray queries: `VK_KHR_acceleration_structure`, `VK_KHR_ray_query`, `bufferDeviceAddress` and descriptor indexing. There is no software fallback.
+- Without them, and on D3D12Drv (which would need DXR, Shader Model 6.5 and DXC in place of fxc), the device logs one line and draws as before.
+- The aim is 60 frames a second at 1080p on an RTX 2060 or RX 6600.
+
+**The setting.**
+- `RayTracedShadows` (False by default) is registered by `UHardwareRenderDevice` beside `MultiSamples`, so both devices' sections have it, and the launcher adds it to the ini (M75).
+- It lives in the ini only: the retail menus can't gain widgets (M34).
+- `RTDEBUG [OFF|SHADOW|LIGHTS|BVH]` shows the shadow mask, the lights per pixel, or the acceleration structure's hits.
+
+**Tests.**
+- The gates run with the setting off and must pass unchanged.
+- `tools/screenshot_test --rt` runs every camera with it on, on lavapipe (whose Mesa 26.3 has ray queries), against `harness/shots-rt/`. Those references are recorded by our own build and reviewed by eye, since the original has none.
+- `tools/check --smoke --rt` adds that pass, and every PR that touches the ray tracing runs it.
+- Replays don't change: Render's `LineCheck` change only applies with the setting on, and only changes what is drawn.
+
+**Where it is built and tested.** Two machines share the work:
+- **The development machine** builds and runs `tools/check`, with `--smoke --rt`.
+  - Its gates run on lavapipe, so it needs no ray-tracing GPU.
+  - It holds the test copy and the `shots-rt` references, which stay local like every reference (§9).
+- **The owner's test machine** has a ray-tracing GPU (an RTX 3080 Ti).
+  - It runs builds of a PR's branch by hand: CI's packages from a run started by hand (M72, M76), or its own build. It needs no test copy or harness.
+  - Every PR from step 5 on is played there before it merges, with the setting on and off.
+  - The frame rate is measured there, and the 60 fps target for the RTX 2060 class is scaled from it.
+
+**Known limit.** Light maps reach the device as 7-bit values clamped at 127. Where bright lights overlap, the baked sum is already clamped, so subtracting one light's share darkens too little and the shadow is weak. Unclamped light maps for ray tracing would fix it, if the `shots-rt` review shows weak shadows in bright areas.
+
+**PRs, in order:**
+1. The harness runs Vulkan on lavapipe, or stops.
+2. This plan.
+3. VulkanDrv probes for and enables the extensions and features above, with VMA's device addresses, and registers `RayTracedShadows`. Nothing visible changes.
+4. The `URenderDevice` hooks, and HardwareDrv gathering the BSP, movers, meshes and lights. The device doesn't use them yet.
+5. VulkanDrv's acceleration structures, and `RTDEBUG BVH`.
+6. Shadows on BSP: the light model in GLSL, subtraction, ray masks; `screenshot_test --rt` and the first `shots-rt` references.
+7. Shadows on meshes, per pixel, with Render's `LineCheck` and blob-shadow changes.
+8. Masked surfaces alpha-tested.
+
+**Later, each its own decision:** ambient occlusion (`RayTracedAO`), soft shadows, the animated light effects, unclamped light maps, DXR in D3D12Drv, and light maps replaced by ray-traced direct light.
 
 ## 13. Decision log
 
@@ -560,3 +628,4 @@ Decided in the planning session on 2026-11-28. The numbers follow that session's
 | M75 | (2026-12-05) VulkanDrv's settings are in `DS9.ini` for the player to find: at startup the launcher adds `[VulkanDrv.VulkanRenderDevice]` with `UseVSync=False`, `MultiSamples=1` and `Anisotropy=1`, and M74's `OptionsScale=0` to `[WinDrv.WindowsClient]`, each only where the ini doesn't have it already, so a player's own value stays. VSync is off by default, unlike M68's default; `MaxFrameRate` and the game's limit of 200 ticks a second still cap the frame rate |
 | M76 | (2026-12-05) CI runs start only for a pushed tag that starts with `v` (the release, M72) and by hand (`workflow_dispatch`, on any branch or tag); pull requests and branch pushes no longer start them. Every target is already built, with its warnings checked, by `tools/check` before a PR (M19), so a run per PR repeated it. Runs on one ref share a concurrency group: a newer run cancels the one in progress and replaces one still waiting, except on tags, whose release runs always finish |
 | M77 | (2026-12-05) Windows gets a second render device, D3D12Drv: Direct3D 12 at feature level 11.0, through a flip-model swapchain on SDL's window, with d3d12.dll and dxgi.dll loaded when it starts, so the game still runs on Vulkan without them. It draws what VulkanDrv draws (M54): the API-independent part of VulkanDrv, the D3D7 render states, batching, texture conversion and the stats, moved into HardwareDrv's `UHardwareRenderDevice`, which both devices derive from; it is no class of script's, so VulkanDrv's class and ini section stay as they were. D3D12 has no dynamic depth states, so a pipeline state is kept for each blending, depth test, depth write and depth bias; alpha blends with the alpha's factors where D3D7's named the color's, which gives the same result. Its shaders are HLSL, compiled by the SDK's fxc (under Wine on a Linux host, with the SDK's `d3dcompiler_47.dll`, since Wine's garbles fxc's headers). The options menu's video page reads the device's `ClassCaption`, which no `.int` gives either device, so the devices give it in code (`FBuiltinLocalization`, used when the `.int` files lack the key); its Change button restarts the game with `-changevideo`, for which the retail launcher showed its device wizard and ours asks which device to use. D3D12Drv is the Windows build's default device, VulkanDrv Linux's: the launcher's ini fix-up (M55) puts the platform's default wherever the ini names a device the build doesn't have (so an ini from Windows that names D3D12Drv gets VulkanDrv on Linux), and adds `[D3D12Drv.D3D12RenderDevice]` with M75's settings. An ini that already names VulkanDrv keeps it. When the ini's devices don't start, the viewport tries the others the game has, so a Windows machine without Direct3D 12 plays on Vulkan, and one without Vulkan 1.3 on Direct3D 12. The gates still run Vulkan, which the harness names; D3D12Drv passes the screenshot test on Wine's vkd3d over lavapipe (`DEFIANT_RENDER_DEVICE=D3D12Drv.D3D12RenderDevice`) |
+| M78 | (2026-12-05) The first opt-in visual upgrade (M2) is ray-traced shadows, added to the original lighting, which stays (§12). `RayTracedShadows` (False by default, `UHardwareRenderDevice`, added to the ini by the launcher as M75's settings are) gives actors and movers shadows, shadows dynamic and moving lights, and shadows meshes per pixel. Shadows are subtracted: the shader computes the 4 strongest lights' contributions with `UnLight.cpp`'s falloff and shape effects, traces one hard shadow ray each, and takes off what is blocked, clamped at 0. Rays from static lights to BSP test only actors and movers, since the baked shadow bits cover the world; masked surfaces are alpha-tested. Optional `URenderDevice` hooks give the device the level, the meshes in world space and the lights; with the setting on, Render skips the meshes' `LineCheck` light visibility and the blob shadows. VulkanDrv alone traces, with inline hardware ray queries and no fallback; D3D12Drv and devices without them log it and draw as before. `tools/screenshot_test --rt` compares against `harness/shots-rt/`, recorded by our build on lavapipe and reviewed by eye; the gates with the setting off are unchanged. Development and the gates run on a machine without a ray-tracing GPU; the owner plays each PR's build by hand on one that has it (an RTX 3080 Ti), where the frame rate is measured. Ambient occlusion, soft shadows, the animated effects and DXR are later decisions |
