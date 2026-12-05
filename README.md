@@ -2,7 +2,7 @@
 
 Defiant is a port of *Star Trek: Deep Space Nine – The Fallen* (The Collective, 2002) to modern platforms, built from the game's decompiled C++ source.
 
-The game runs on Unreal Engine 1, build 338. Every one of its native binaries has been decompiled to C++ that compiles back to the original machine code. That byte-accurate decompilation is kept in a separate repository. **Here, the source is free to change.** The goal is a **faithful-plus** port:
+The game runs on Unreal Engine 1, build 338. Every one of its native binaries has been decompiled to C++ that compiles back to the original machine code. That byte-accurate decompilation is kept in a [separate repository](https://github.com/holystix04/Star-Trek-DS9-The-Fallen-Decomp). **Here, the source is free to change.** The goal is a **faithful-plus** port:
 - the game looks and plays as it did by default;
 - it adds modern resolutions and widescreen, high frame rates, a Vulkan renderer, modern input and bug fixes;
 - it runs natively on **Windows x86-64 and Linux x86-64**.
