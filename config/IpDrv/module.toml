@@ -1,0 +1,14 @@
+# IpDrv.dll: the internet links and the network driver.
+# tools/gen_classes reads its exports.
+# (How the module is built is in src/IpDrv/CMakeLists.txt.)
+
+[module]
+binary = "system/IpDrv.dll"
+base = 0x10700000
+
+# Script's ints that C++ keeps a socket or a pointer in, which take that
+# room on 64-bit (InternetLink.cpp registers them with the loader).
+[slots]
+"InternetLink.Socket" = "UPTRINT"
+"InternetLink.RemoteSocket" = "UPTRINT"
+"InternetLink.PrivateResolveInfo" = "UPTRINT"

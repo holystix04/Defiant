@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+"""Install MSVC and the Windows SDK for the CMake build on a Linux host
+(PLAN.md M21), into ~/.cache/defiant/msvc/.
+
+    tools/setup_msvc           install what is missing, then check it
+    tools/setup_msvc --verify  check what is on disk only
+
+msvc-wine (config/toolchain/msvc.toml pins its commit) downloads the
+compiler and the SDK from Microsoft, checking every file against the hashes
+in Microsoft's own manifest, unpacks them and writes wrappers that run the
+tools under Wine. Running it means accepting Microsoft's license for the
+Visual Studio Build Tools. Nothing it installs is ever committed (AGENTS.md
+Hard Rule 5).
+
+The tools get their own Wine prefix, ~/.cache/defiant/wine-msvc/. The CMake
+toolchain file (cmake/msvc-wine.cmake) and the wrappers in cmake/msvc-wine/
+use both.
+
+Needs git, wine and msitools' msiextract (which unpacks the SDK).
+"""
+
+from __future__ import annotations
+
+import argparse
+import shutil
+import subprocess
+import sys
+import tomllib
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from defiant import env  # noqa: E402
+
+DEST = env.CACHE / "msvc"
+SRC = env.CACHE / "src" / "msvc-wine"
+DOWNLOADS = env.CACHE / "downloads" / "msvc"
+STAMP = DEST / "defiant.stamp"
+
+
+def log(msg: str) -> None:
+    print(f"setup_msvc: {msg}", flush=True)
+
+
+def config() -> dict:
+    with open(env.CONFIG / "toolchain" / "msvc.toml", "rb") as f:
+        return tomllib.load(f)
+
+
+def stamp_text(cfg: dict) -> str:
+    m = cfg["msvc"]
+    return f"{cfg['msvc_wine']['commit']} {m['major']} {m['msvc']} {m['sdk']}\n"
+
+
+def installed(cfg: dict) -> list[str]:
+    """What is missing from the installation; empty when it is complete."""
+    m = cfg["msvc"]
+    wanted = [DEST / "kits" / "10" / "include" / m["sdk_dir"] / "um" / "windows.h"]
+    arch = "x64"  # the one Windows build (PLAN.md M3)
+    wanted += [DEST / "bin" / arch / "cl", DEST / "bin" / arch / "msvcenv.sh",
+               DEST / "vc" / "tools" / "msvc" / m["msvc_dir"] / "bin" / "Hostx64" / arch / "cl.exe",
+               DEST / "kits" / "10" / "lib" / m["sdk_dir"] / "um" / arch / "kernel32.lib"]
+    problems = [f"{p} is missing" for p in wanted if not p.exists()]
+    if not STAMP.is_file() or STAMP.read_text() != stamp_text(cfg):
+        problems.append(f"{DEST} was not installed from the pinned versions")
+    return problems
+
+
+def install(cfg: dict) -> None:
+    for tool in ("git", "wine", "msiextract"):
+        env.require(tool)
+    pin, m = cfg["msvc_wine"], cfg["msvc"]
+    log(f"msvc-wine at {pin['commit'][:12]}")
+    env.git_checkout(pin["repo"], pin["commit"], SRC)
+    if DEST.exists():
+        shutil.rmtree(DEST)
+    DOWNLOADS.mkdir(parents=True, exist_ok=True)
+    log(f"downloading MSVC {m['msvc']} and Windows SDK {m['sdk']} (about 1 GB) into {DOWNLOADS}")
+    subprocess.run([sys.executable, str(SRC / "vsdownload.py"), "--accept-license",
+                    "--major", str(m["major"]), "--msvc-version", m["msvc"], "--sdk-version", m["sdk"],
+                    "--architecture", "x64", "--host-arch", "x64",
+                    "--with-atl", "no", "--with-asan", "no", "--with-dia", "no",
+                    "--with-msbuild", "no", "--with-devcmd", "no",
+                    "--cache", str(DOWNLOADS), "--dest", str(DEST)], check=True)
+    # The wrappers, and msvctricks.exe, which install.sh builds with the
+    # compiler itself: it already needs the Wine prefix.
+    env.make_prefix(wine_env())
+    env.start_wineserver(wine_env())
+    subprocess.run([str(SRC / "install.sh"), str(DEST)], env=wine_env(), check=True,
+                   stdout=subprocess.DEVNULL)
+    STAMP.write_text(stamp_text(cfg))
+
+
+def wine_env() -> dict[str, str]:
+    """The prefix the wrappers in cmake/msvc-wine/ also use."""
+    return env.msvc_wine_env()
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--verify", action="store_true", help="check what is on disk only")
+    args = ap.parse_args()
+    cfg = config()
+    if not args.verify and installed(cfg):
+        install(cfg)
+    problems = installed(cfg)
+    for p in problems:
+        log(p)
+    if problems:
+        sys.exit("setup_msvc: FAILED")
+    log(f"ok: MSVC {cfg['msvc']['msvc_dir']} and SDK {cfg['msvc']['sdk_dir']} in {DEST}")
+
+
+if __name__ == "__main__":
+    main()

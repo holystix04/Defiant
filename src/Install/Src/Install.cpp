@@ -1,0 +1,525 @@
+/*=============================================================================
+	Install.cpp: installing the game's data from the retail disc (Install.h,
+	PLAN.md §7).
+
+	The manifest (config/disc-v1.0.sha1, built into the executable) lists
+	every file the installer writes, with its SHA-1. It decides what is
+	taken: a file of the disc that it doesn't list (a Windows binary, the
+	installer's own files) is left on the disc. Maps/, Textures/ and Sounds/
+	are plain files on the disc; the rest comes out of its cabinets
+	(Cabinet.h). Each file is written beside its place, hashed as it goes,
+	and put in its place only if its hash is the manifest's. The mark that
+	says the data is installed, System/Installed.sha1, is written last.
+
+	The engine hasn't started yet, so this uses the standard library and
+	SDL, not the engine's containers or log.
+=============================================================================*/
+
+// The installer shares no layouts with the engine: the default packing,
+// not the engine's /Zp4.
+#pragma pack(push, 8)
+
+#include <algorithm>
+#include <atomic>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <mutex>
+#include <stdio.h>
+#include <string.h>
+#include <string>
+#include <thread>
+#include <vector>
+#include <SDL3/SDL.h>
+#include "Cabinet.h"
+#include "Hash.h"
+#include "Install.h"
+#include "Source.h"
+
+namespace fs = std::filesystem;
+
+// The manifest, from config/disc-v1.0.sha1 (cmake/embed_lines.cmake): its
+// name, and its lines, "<sha1>  <path>", up to a NULL.
+extern const char* const GInstallManifestName;
+extern const char* const GInstallManifest[];
+
+static const char* const Title = "Star Trek: Deep Space Nine - The Fallen";
+
+/*-----------------------------------------------------------------------------
+	Paths and messages.
+-----------------------------------------------------------------------------*/
+
+static fs::path PathFromUtf8( const std::string& S )
+{
+	return fs::path( std::u8string( (const char8_t*)S.data(), S.size() ) );
+}
+
+static std::string Utf8FromPath( const fs::path& P )
+{
+	std::u8string S = P.u8string();
+	return std::string( (const char*)S.data(), S.size() );
+}
+
+static std::string Lower( std::string S )
+{
+	for( char& C : S )
+		if( C>='A' && C<='Z' )
+			C += 'a'-'A';
+	return S;
+}
+
+//
+// The install's log, System/Install.log, and standard output.
+//
+static FILE* LogFile = NULL;
+
+static void Log( const std::string& Line )
+{
+	printf( "Install: %s\n", Line.c_str() );
+	fflush( stdout );
+	if( LogFile )
+	{
+		fprintf( LogFile, "%s\n", Line.c_str() );
+		fflush( LogFile );
+	}
+}
+
+static void Tell( SDL_MessageBoxFlags Flags, const std::string& Text )
+{
+	Log( Text );
+	SDL_ShowSimpleMessageBox( Flags, Title, Text.c_str(), NULL );
+}
+
+//
+// Where a path of the install goes under Root. Its directories are the
+// ones already there whose names match regardless of case ("system" is the
+// System that holds the executable), else made as the manifest spells
+// them; so is the file.
+//
+static fs::path PlaceOf( const fs::path& Root, const std::string& Path )
+{
+	fs::path Result = Root;
+	std::error_code Code;
+	size_t Start = 0;
+	while( Start<Path.size() )
+	{
+		size_t Slash = Path.find( '/', Start );
+		std::string Part = Path.substr( Start, Slash==std::string::npos ? std::string::npos : Slash-Start );
+		Start = Slash==std::string::npos ? Path.size() : Slash+1;
+		// The entry's own spelling, even where the file system would take
+		// any (Windows'), so that the mark names files as they are.
+		fs::path Next = Result / PathFromUtf8( Part );
+		if( fs::is_directory( Result, Code ) )
+			for( const fs::directory_entry& Entry : fs::directory_iterator( Result, Code ) )
+				if( SameName( Utf8FromPath( Entry.path().filename() ), Part ) )
+				{
+					Next = Entry.path();
+					break;
+				}
+		Result = Next;
+	}
+	return Result;
+}
+
+/*-----------------------------------------------------------------------------
+	The mark.
+-----------------------------------------------------------------------------*/
+
+//
+// Whether the mark is there and names this executable's manifest.
+//
+static bool IsInstalled( const fs::path& Mark )
+{
+	std::ifstream File( Mark );
+	std::string First;
+	if( !std::getline( File, First ) )
+		return false;
+	while( !First.empty() && (First.back()=='\r' || First.back()==' ') )
+		First.pop_back();
+	return First==GInstallManifestName;
+}
+
+//
+// The mark: the manifest's name, then the files the install wrote, where
+// it wrote them, and their hashes, which a player can check again with
+// "sha1sum -c" from the game's folder.
+//
+static bool WriteMark( const fs::path& Mark, const std::vector<std::string>& Lines )
+{
+	std::ofstream File( Mark, std::ios::binary | std::ios::trunc );
+	File << GInstallManifestName << "\n";
+	for( const std::string& Line : Lines )
+		File << Line << "\n";
+	return (bool)File;
+}
+
+/*-----------------------------------------------------------------------------
+	Installing.
+-----------------------------------------------------------------------------*/
+
+//
+// A file to install: where it is on the disc, where it goes, and the hash
+// it must have.
+//
+struct FInstallItem
+{
+	std::string Path;		// As the manifest spells it.
+	std::string Sha1;
+	uint64_t Size;
+	const FCabinet::FFile* CabinetFile;	// NULL for a plain file of the source.
+};
+
+//
+// What the installer's thread does, and what the window shows of it.
+//
+struct FInstall
+{
+	FInstallSource* Source;
+	fs::path Root;
+
+	std::atomic<uint64_t> Done{ 0 }, Total{ 0 };
+	std::atomic<bool> Finished{ false }, Cancel{ false };
+	std::mutex Mutex;
+	char Current[256] = "";	// The file being installed.
+	bool Succeeded = false;
+	std::string Error;
+	std::vector<std::string> Written;	// "<sha1>  <path>" of each file written, as placed.
+
+	// The window's thread reads the file's name into a buffer of its own:
+	// the engine's allocator, which C++'s new and delete go to, takes one
+	// thread at a time, and the installer's thread has it.
+	void SetCurrent( const std::string& Path )
+	{
+		std::lock_guard<std::mutex> Lock( Mutex );
+		snprintf( Current, sizeof(Current), "%s", Path.c_str() );
+	}
+	void GetCurrent( char* Out, size_t Size )
+	{
+		std::lock_guard<std::mutex> Lock( Mutex );
+		snprintf( Out, Size, "%s", Current );
+	}
+
+	void Run()
+	{
+		Succeeded = Install();
+		if( !Succeeded && Error.empty() )
+			Error = "The installation was stopped.";
+		Finished = true;
+	}
+
+	//
+	// Writes one file through Fill, which gives its bytes to the function
+	// it is passed, and checks it.
+	//
+	template<typename FFill> bool WriteFile( const FInstallItem& Item, FFill Fill )
+	{
+		SetCurrent( Item.Path );
+		fs::path Place = PlaceOf( Root, Item.Path );
+		fs::path Part  = Place;
+		Part += ".part";
+		std::error_code Code;
+		fs::create_directories( Place.parent_path(), Code );
+		std::ofstream Out( Part, std::ios::binary | std::ios::trunc );
+		if( !Out )
+		{
+			Error = "Can't write " + Utf8FromPath( Part ) + ".";
+			return false;
+		}
+		FSha1 Hash;
+		bool Filled = Fill( [&]( const void* Data, size_t Size ) -> bool
+		{
+			if( Cancel )
+				return false;
+			Out.write( (const char*)Data, (std::streamsize)Size );
+			Hash.Update( Data, Size );
+			Done += Size;
+			return (bool)Out;
+		});
+		Out.close();
+		if( !Filled || !Out )
+		{
+			fs::remove( Part, Code );
+			if( Error.empty() && !Cancel )
+				Error = "Can't read " + Item.Path + " from " + Source->Describe() + ": the disc or its image is damaged.";
+			return false;
+		}
+		std::string Digest = Hash.HexDigest();
+		if( Digest!=Item.Sha1 )
+		{
+			fs::remove( Part, Code );
+			Error = Item.Path + " on " + Source->Describe() + " is not the file of retail disc " + GInstallManifestName
+				+ " (its SHA-1 is " + Digest + ", not " + Item.Sha1 + "). The image may be damaged, or of another version of the disc, which isn't supported yet.";
+			return false;
+		}
+		fs::rename( Part, Place, Code );
+		if( Code )
+		{
+			fs::remove( Part, Code );
+			Error = "Can't write " + Utf8FromPath( Place ) + ".";
+			return false;
+		}
+		std::u8string Relative = Place.lexically_relative( Root ).generic_u8string();
+		Written.push_back( Digest + "  " + std::string( (const char*)Relative.data(), Relative.size() ) );
+		return true;
+	}
+
+	bool Install()
+	{
+		// The manifest, by its paths regardless of case.
+		std::map<std::string, std::pair<std::string,std::string>> Manifest;
+		for( const char* const* Line=GInstallManifest; *Line; Line++ )
+		{
+			std::string Text( *Line );
+			size_t Space = Text.find( "  " );
+			if( Space==std::string::npos )
+				continue;
+			std::string Path = Text.substr( Space+2 );
+			Manifest[Lower(Path)] = std::make_pair( Path, Text.substr( 0, Space ) );
+		}
+
+		// The plain files, then the cabinets' for the rest.
+		std::vector<FInstallItem> Items;
+		std::map<std::string, bool> Found;
+		for( const auto& Entry : Manifest )
+		{
+			std::unique_ptr<FSourceFile> File = Source->Open( Entry.second.first );
+			if( File )
+			{
+				Items.push_back( FInstallItem{ Entry.second.first, Entry.second.second, File->Size(), NULL } );
+				Found[Entry.first] = true;
+			}
+		}
+		FCabinet Cabinet;
+		if( Found.size()<Manifest.size() )
+		{
+			if( !Cabinet.Open( *Source, "data1.hdr", Error ) )
+			{
+				Error = Source->Describe() + ": " + Error + ". Is it the game's disc?";
+				return false;
+			}
+			Log( "The cabinets hold " + std::to_string(Cabinet.Files().size()) + " files" );
+			for( const FCabinet::FFile& File : Cabinet.Files() )
+			{
+				auto Entry = Manifest.find( Lower(File.Path) );
+				if( Entry!=Manifest.end() && !Found[Entry->first] )
+				{
+					Items.push_back( FInstallItem{ Entry->second.first, Entry->second.second, File.Size, &File } );
+					Found[Entry->first] = true;
+				}
+			}
+		}
+		for( const auto& Entry : Manifest )
+			if( !Found[Entry.first] )
+			{
+				Error = Source->Describe() + " has no " + Entry.second.first + ". Is it the game's disc, version " + GInstallManifestName + "?";
+				return false;
+			}
+		uint64_t Bytes = 0;
+		for( const FInstallItem& Item : Items )
+			Bytes += Item.Size;
+		Total = Bytes;
+		Log( "Installing " + std::to_string(Items.size()) + " files (" + std::to_string(Bytes>>20) + " MB) from " + Source->Describe() );
+
+		// Each file.
+		for( const FInstallItem& Item : Items )
+		{
+			if( Cancel )
+				return false;
+			bool Ok;
+			if( Item.CabinetFile )
+			{
+				Ok = WriteFile( Item, [&]( const FCabinet::FSink& Sink ) -> bool
+				{
+					return Cabinet.Extract( *Item.CabinetFile, Sink );
+				});
+			}
+			else
+			{
+				Ok = WriteFile( Item, [&]( const FCabinet::FSink& Sink ) -> bool
+				{
+					std::unique_ptr<FSourceFile> File = Source->Open( Item.Path );
+					std::vector<uint8_t> Buffer( 1<<20 );
+					uint64_t Offset = 0;
+					while( File && Offset<File->Size() )
+					{
+						size_t Got = File->Read( Offset, Buffer.data(), Buffer.size() );
+						if( !Got || !Sink( Buffer.data(), Got ) )
+							return false;
+						Offset += Got;
+					}
+					return File!=NULL;
+				});
+			}
+			if( !Ok )
+				return false;
+		}
+		Log( "Installed and checked " + std::to_string(Items.size()) + " files" );
+		return true;
+	}
+};
+
+/*-----------------------------------------------------------------------------
+	The window.
+-----------------------------------------------------------------------------*/
+
+//
+// Runs the install on a thread of its own and shows how far it has got,
+// until it ends. Closing the window stops it. Nothing here may use new or
+// delete while the installer's thread runs (FInstall::SetCurrent).
+//
+static void RunWithWindow( FInstall& Install )
+{
+	SDL_Window* Window = NULL;
+	SDL_Renderer* Renderer = NULL;
+	if( SDL_InitSubSystem( SDL_INIT_VIDEO ) )
+	{
+		Window = SDL_CreateWindow( "Installing The Fallen", 560, 120, 0 );
+		if( Window )
+		{
+			// In the middle of the screen: the system's own choice can be
+			// off it.
+			SDL_SetWindowPosition( Window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED );
+			Renderer = SDL_CreateRenderer( Window, "vulkan" );
+			if( !Renderer )
+				Renderer = SDL_CreateRenderer( Window, NULL );
+		}
+		if( Renderer )
+			SDL_SetRenderVSync( Renderer, 1 );
+		else
+			Log( std::string("No progress window: ") + SDL_GetError() );
+	}
+
+	// The window is up before the work starts, short as it may be.
+	const Uint64 Start = SDL_GetTicks();
+	std::thread Worker( [&Install]() { Install.Run(); } );
+	for( bool First=true; First || !Install.Finished; First=false )
+	{
+		SDL_Event Event;
+		while( SDL_PollEvent( &Event ) )
+			if( Event.type==SDL_EVENT_QUIT || Event.type==SDL_EVENT_WINDOW_CLOSE_REQUESTED )
+				Install.Cancel = true;
+		if( Renderer )
+		{
+			uint64_t Done = Install.Done, Total = Install.Total;
+			float Fraction = Total ? (float)((double)Done/Total) : 0.f;
+			char Line[256];
+			SDL_SetRenderDrawColor( Renderer, 16, 20, 32, 255 );
+			SDL_RenderClear( Renderer );
+			SDL_SetRenderDrawColor( Renderer, 230, 230, 230, 255 );
+			SDL_RenderDebugText( Renderer, 20, 16, "Installing Star Trek: Deep Space Nine - The Fallen" );
+			SDL_RenderDebugText( Renderer, 20, 32, "from your disc. This takes a minute or two." );
+			char Current[256];
+			Install.GetCurrent( Current, sizeof(Current) );
+			snprintf( Line, sizeof(Line), "%-40.40s %4u of %u MB", Current, (unsigned)(Done>>20), (unsigned)(Total>>20) );
+			SDL_RenderDebugText( Renderer, 20, 88, Line );
+			SDL_FRect Bar = { 20, 56, 520, 20 };
+			SDL_SetRenderDrawColor( Renderer, 60, 66, 84, 255 );
+			SDL_RenderFillRect( Renderer, &Bar );
+			Bar.w *= Fraction;
+			SDL_SetRenderDrawColor( Renderer, 232, 170, 60, 255 );
+			SDL_RenderFillRect( Renderer, &Bar );
+			SDL_RenderPresent( Renderer );
+		}
+		SDL_Delay( 15 );
+	}
+	Worker.join();
+	Log( "The install took " + std::to_string( (SDL_GetTicks()-Start)/1000.0 ) + " seconds" );
+	if( Renderer )
+		SDL_DestroyRenderer( Renderer );
+	if( Window )
+		SDL_DestroyWindow( Window );
+	SDL_QuitSubSystem( SDL_INIT_VIDEO );
+}
+
+/*-----------------------------------------------------------------------------
+	appInstallData.
+-----------------------------------------------------------------------------*/
+
+bool appInstallData( int argc, char** argv )
+{
+	// The game's folder holds System/, where the executable is.
+	const char* Base = SDL_GetBasePath();
+	if( !Base )
+		return true;
+	fs::path SystemDir = PathFromUtf8( Base );
+	if( !SystemDir.has_filename() )
+		SystemDir = SystemDir.parent_path();
+	fs::path Root = SystemDir.parent_path();
+	fs::path Mark = SystemDir / "Installed.sha1";
+
+	// -install=<path> installs again from there; without it, an install
+	// that is done stays as it is. (SDL gives main its arguments in UTF-8.)
+	std::string Named;
+	for( int i=1; i<argc; i++ )
+		if( !SDL_strncasecmp( argv[i], "-install=", 9 ) )
+			Named = argv[i] + 9;
+	if( Named.empty() && IsInstalled( Mark ) )
+		return true;
+
+	std::error_code Code;
+	LogFile = fopen( Utf8FromPath( SystemDir / "Install.log" ).c_str(), "w" );
+
+	// The source: the one named, or else the folder's disc images.
+	std::vector<fs::path> Candidates;
+	if( !Named.empty() )
+	{
+		if( Named.size()>=2 && Named.front()=='"' && Named.back()=='"' )
+			Named = Named.substr( 1, Named.size()-2 );
+		Candidates.push_back( PathFromUtf8( Named ) );
+	}
+	else
+	{
+		for( const fs::directory_entry& Entry : fs::directory_iterator( Root, Code ) )
+			if( Entry.is_regular_file( Code ) && SameName( Utf8FromPath( Entry.path().extension() ), ".iso" ) )
+				Candidates.push_back( Entry.path() );
+		std::sort( Candidates.begin(), Candidates.end() );
+	}
+	if( Candidates.empty() )
+	{
+		Tell( SDL_MESSAGEBOX_INFORMATION,
+			"The game's data has to be installed from your retail CD-ROM first.\n\n"
+			"Put an image of the disc (a .iso file) in " + Utf8FromPath( Root ) + " and start the game again, "
+			"or start it with -install=<path>, the path of the image, of the disc's drive, or of a copy of its files." );
+		if( LogFile )
+			fclose( LogFile );
+		return false;
+	}
+	std::unique_ptr<FInstallSource> Source;
+	std::string Errors;
+	for( const fs::path& Candidate : Candidates )
+	{
+		std::string Error;
+		Source = FInstallSource::Create( Candidate, Error );
+		if( Source )
+			break;
+		Errors += Error + "\n";
+	}
+	if( !Source )
+	{
+		Tell( SDL_MESSAGEBOX_ERROR, "The game's data can't be installed:\n\n" + Errors );
+		if( LogFile )
+			fclose( LogFile );
+		return false;
+	}
+
+	// The install. The mark goes first, so that a stopped install isn't
+	// taken for a finished one, and comes back last.
+	fs::remove( Mark, Code );
+	FInstall Install;
+	Install.Source = Source.get();
+	Install.Root   = Root;
+	RunWithWindow( Install );
+	bool Result = Install.Succeeded && WriteMark( Mark, Install.Written );
+	if( !Result )
+		Tell( SDL_MESSAGEBOX_ERROR, "The game's data could not be installed.\n\n" + (Install.Error.empty() ? "Can't write " + Utf8FromPath( Mark ) + "." : Install.Error) );
+	if( LogFile )
+		fclose( LogFile );
+	LogFile = NULL;
+	return Result;
+}
+
+/*-----------------------------------------------------------------------------
+	The End.
+-----------------------------------------------------------------------------*/
+
+#pragma pack(pop)

@@ -1,0 +1,36 @@
+// The resources of DS9.exe: Defiant's own icon (make_icon.py draws it) and
+// the version information Windows shows. Nothing here comes from the game.
+
+#include <winver.h>
+
+// The application icon: the first, so Explorer shows it, and the window's
+// (SDL_HINT_WINDOWS_INTRESOURCE_ICON in Launch.cpp).
+1 ICON "DS9.ico"
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION 0,4,0,0
+PRODUCTVERSION 0,4,0,0
+FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
+FILEFLAGS 0
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+FILESUBTYPE 0
+BEGIN
+	BLOCK "StringFileInfo"
+	BEGIN
+		BLOCK "040904B0"
+		BEGIN
+			VALUE "CompanyName", "The Defiant project"
+			VALUE "FileDescription", "Defiant: Deep Space Nine - The Fallen, built from source"
+			VALUE "FileVersion", "0.4"
+			VALUE "InternalName", "DS9"
+			VALUE "OriginalFilename", "DS9.exe"
+			VALUE "ProductName", "Defiant"
+			VALUE "ProductVersion", "0.4"
+		END
+	END
+	BLOCK "VarFileInfo"
+	BEGIN
+		VALUE "Translation", 0x409, 1200
+	END
+END

@@ -1,0 +1,180 @@
+# Builds every target without game files (PLAN.md §9, M19). The run-time
+# gates need the game data and run locally, through tools/check --smoke.
+#
+# Every run also packages what a player gets (PLAN.md M72): the folder
+# `cmake --install` lays out, for Windows (MSVC) and Linux (GCC), as the
+# run's artifacts, with the debug symbols beside them. A pushed tag that
+# starts with v (v1.0, say) publishes them as that tag's GitHub release.
+#
+# Runs start only for pushed v tags and by hand (PLAN.md M76): pull requests
+# and branch pushes don't start them, since tools/check builds every target
+# locally before a PR. One run at a time per ref: a newer run by hand cancels
+# the one before it on the same branch, and a run still waiting for a runner
+# gives way to the newest. Release runs are never cancelled.
+name: build
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Windows ${{ matrix.arch }} (MSVC)
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64]
+    # The 2025 image has Visual Studio 2026 and the MSVC 14.52 toolset that
+    # config/toolchain/msvc.toml pins for local builds under Wine.
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - name: Ninja
+        run: python -m pip install ninja==1.13.2
+      # glslang compiles VulkanDrv's shaders (cmake/vulkan.cmake): a pinned
+      # release, checked by its hash.
+      - name: glslang
+        shell: pwsh
+        run: |
+          $zip = "$env:RUNNER_TEMP\glslang.zip"
+          Invoke-WebRequest -Uri "https://github.com/KhronosGroup/glslang/releases/download/16.7.0/glslang-16.7.0-windows-x86_64-release.zip" -OutFile $zip
+          $hash = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()
+          if ($hash -ne "33ac52645145fe2f31f4d7bd451d9b5b8843a38d43efb8945aab49cc9fe28ae1") { throw "glslang: unexpected hash $hash" }
+          Expand-Archive -Path $zip -DestinationPath "$env:RUNNER_TEMP\glslang"
+          Add-Content -Path $env:GITHUB_PATH -Value "$env:RUNNER_TEMP\glslang\bin"
+      - name: Developer environment (${{ matrix.arch }})
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: ${{ matrix.arch }}
+          toolset: "14.52"
+      - name: Configure
+        run: cmake --preset ${{ matrix.arch }}-msvc
+      - name: Build
+        run: cmake --build --preset ${{ matrix.arch }}-msvc
+      # The game's folder as a zip, and the PDB and map the crash dumps
+      # need in another. The packages are named defiant-<version>-<platform>,
+      # where a tag is its own version and any other run's is its commit.
+      - name: Package
+        shell: pwsh
+        env:
+          COMMIT: ${{ github.sha }}
+        run: |
+          $version = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME } else { $env:COMMIT.Substring(0, 7) }
+          $name = "defiant-$version-windows-${{ matrix.arch }}"
+          cmake --install build/${{ matrix.arch }}-msvc --prefix "$env:RUNNER_TEMP\package"
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Compress-Archive -Path "$env:RUNNER_TEMP\package\DS9TheFallen" -DestinationPath "dist\$name.zip"
+          Compress-Archive -Path build/${{ matrix.arch }}-msvc/system/DS9.pdb, build/${{ matrix.arch }}-msvc/system/DS9.map -DestinationPath "dist\$name-symbols.zip"
+          Get-ChildItem dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+
+  # GCC 16, the newest release, from GCC's official image (Debian 13): Ubuntu
+  # 26.04 has only a snapshot of it. The published executable needs no glibc
+  # newer than 2.38, so it runs on Ubuntu 24.04 (PLAN.md M72, M73); the
+  # Package step logs the newest version it needs.
+  linux-gcc:
+    name: Linux x64 (gcc)
+    runs-on: ubuntu-26.04
+    container: gcc:16.2.0-trixie
+    steps:
+      - uses: actions/checkout@v7
+      # glslang compiles VulkanDrv's shaders; SDL's X11 and Wayland support
+      # needs their headers to be built in (SDL loads the libraries at run
+      # time).
+      - name: Packages
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends cmake ninja-build python3 glslang-tools \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev \
+            libxfixes-dev libxtst-dev libwayland-dev libxkbcommon-dev libegl-dev wayland-protocols
+      - name: Configure
+        run: cmake --preset x64-gcc
+      - name: Build
+        run: cmake --build --preset x64-gcc
+      # The GCC build is the one published (the gates' build, M63). The
+      # executable keeps its exported symbols, from which the crash handler
+      # names functions; the debug information goes in a file of its own.
+      # The game's folder is a tarball, which keeps the executable bit.
+      - name: Package
+        shell: bash
+        env:
+          COMMIT: ${{ github.sha }}
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then version=$GITHUB_REF_NAME; else version=${COMMIT:0:7}; fi
+          name="defiant-$version-linux-x64"
+          system=build/x64-gcc/system
+          package="$RUNNER_TEMP/package"
+          cmake --install build/x64-gcc --prefix "$package" --strip
+          objcopy --only-keep-debug "$system/DS9" "$system/DS9.debug"
+          (cd "$system" && objcopy --add-gnu-debuglink=DS9.debug "$package/DS9TheFallen/System/DS9")
+          echo "Needs glibc $(objdump -T "$package/DS9TheFallen/System/DS9" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)"
+          mkdir -p dist
+          tar -czf "dist/$name.tar.gz" -C "$package" DS9TheFallen
+          tar -czf "dist/$name-symbols.tar.gz" -C "$system" DS9.debug
+          ls -l dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-x64
+          path: dist/*
+          if-no-files-found: error
+
+  # Clang 23, the newest release, from LLVM's own apt repository for Ubuntu
+  # 26.04 (Ubuntu's newest is 22), whose signing key is checked by its
+  # fingerprint.
+  linux-clang:
+    name: Linux x64 (clang)
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Packages
+        run: |
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key -o "$RUNNER_TEMP/llvm.asc"
+          fpr=$(gpg --show-keys --with-colons "$RUNNER_TEMP/llvm.asc" | awk -F: '/^fpr/ {print $10; exit}')
+          if [ "$fpr" != 6084F3CF814B57C1CF12EFD515CF4D18AF4F7421 ]; then echo "apt.llvm.org: unexpected key $fpr"; exit 1; fi
+          gpg --dearmor < "$RUNNER_TEMP/llvm.asc" | sudo tee /usr/share/keyrings/llvm.gpg > /dev/null
+          echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] http://apt.llvm.org/resolute/ llvm-toolchain-resolute-23 main" \
+            | sudo tee /etc/apt/sources.list.d/llvm.list
+          sudo apt-get update
+          sudo apt-get install -y ninja-build glslang-tools clang-23 \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev \
+            libxfixes-dev libxtst-dev libwayland-dev libxkbcommon-dev libegl-dev wayland-protocols
+      - name: Configure
+        run: cmake --preset x64-clang -DCMAKE_C_COMPILER=clang-23 -DCMAKE_CXX_COMPILER=clang++-23
+      - name: Build
+        run: cmake --build --preset x64-clang
+
+  # A v tag's release: the packages from the jobs above.
+  release:
+    name: Release
+    if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+    needs: [windows, linux-gcc, linux-clang]
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls -l dist
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" \
+            --title "Defiant $GITHUB_REF_NAME" --generate-notes --verify-tag

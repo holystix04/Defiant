@@ -1,0 +1,210 @@
+/*=============================================================================
+	VulkanDrv.cpp: the Vulkan render device: its class, and how it draws a
+	batch with the states the shared device asks for (see VulkanDrv.h and
+	HardwareDrv.h).
+
+	Select it with GameRenderDevice=VulkanDrv.VulkanRenderDevice.
+=============================================================================*/
+
+#include "VulkanDrv.h"
+
+IMPLEMENT_PACKAGE(VulkanDrv);
+IMPLEMENT_CLASS(UVulkanRenderDevice);
+
+// What the options menu calls the device (UMenu's video page reads its
+// ClassCaption), and the driver choice lists it as.
+static FBuiltinLocalization VulkanCaption( TEXT("VulkanDrv"), TEXT("VulkanRenderDevice"), TEXT("ClassCaption"), TEXT("Vulkan") );
+
+/*-----------------------------------------------------------------------------
+	Construction.
+-----------------------------------------------------------------------------*/
+
+UVulkanRenderDevice::UVulkanRenderDevice()
+{}
+
+void UVulkanRenderDevice::StaticConstructor()
+{
+	guard(UVulkanRenderDevice::StaticConstructor);
+	UHardwareRenderDevice::StaticConstructor();
+	unguard;
+}
+
+const TCHAR* UVulkanRenderDevice::ApiName()
+{
+	return TEXT("Vulkan");
+}
+
+DWORD UVulkanRenderDevice::BlitFlag()
+{
+	return BLIT_Vulkan;
+}
+
+UBOOL UVulkanRenderDevice::DeviceStarted()
+{
+	return Device!=VK_NULL_HANDLE;
+}
+
+//
+// Starts Vulkan on the viewport's window, which must have been made for it.
+//
+UBOOL UVulkanRenderDevice::StartDevice()
+{
+	guard(UVulkanRenderDevice::StartDevice);
+	if( !(SDL_GetWindowFlags(Window) & SDL_WINDOW_VULKAN) )
+	{
+		debugf( NAME_Init, TEXT("Vulkan: the window wasn't made for Vulkan") );
+		return 0;
+	}
+	return CreateDevice();
+	unguard;
+}
+
+/*-----------------------------------------------------------------------------
+	Drawing.
+-----------------------------------------------------------------------------*/
+
+void UVulkanRenderDevice::ClearDepth()
+{
+	guard(UVulkanRenderDevice::ClearDepth);
+	VkClearAttachment Clear = {};
+	Clear.aspectMask					= VK_IMAGE_ASPECT_DEPTH_BIT;
+	Clear.clearValue.depthStencil.depth	= 1.f;
+	VkClearRect Rect = { { { 0, 0 }, { (DWORD)FrameX, (DWORD)FrameY } }, 0, 1 };
+	vkCmdClearAttachments( DrawCommands, 1, &Clear, 1, &Rect );
+	unguard;
+}
+
+//
+// Binds what changed: the pipeline, the depth states, the textures and the
+// constants.
+//
+void UVulkanRenderDevice::ApplyState( const FHardwareDrawState& S )
+{
+	guard(UVulkanRenderDevice::ApplyState);
+	if( !BatchStateValid || S.PipelineKey!=BatchState.PipelineKey )
+	{
+		VkPipeline Pipeline = GetScenePipeline( S.PipelineKey );
+		if( Pipeline!=BoundPipeline )
+			vkCmdBindPipeline( DrawCommands, VK_PIPELINE_BIND_POINT_GRAPHICS, Pipeline );
+		BoundPipeline = Pipeline;
+	}
+	if( !BatchStateValid || S.ZWrite!=BatchState.ZWrite )
+		vkCmdSetDepthWriteEnable( DrawCommands, S.ZWrite );
+	if( !BatchStateValid || S.ZFunc!=BatchState.ZFunc )
+		vkCmdSetDepthCompareOp( DrawCommands, (VkCompareOp)S.ZFunc );
+	if( !BatchStateValid || S.ZBias!=BatchState.ZBias )
+	{
+		// As the reference device took Direct3D 7's ZBIAS: as both the
+		// constant and the slope of a polygon offset.
+		vkCmdSetDepthBiasEnable( DrawCommands, S.ZBias!=0 );
+		vkCmdSetDepthBias( DrawCommands, -(FLOAT)S.ZBias, 0.f, -(FLOAT)S.ZBias );
+	}
+	if
+	(	!BatchStateValid
+	||	S.Textures[0]!=BatchState.Textures[0] || S.Samplers[0]!=BatchState.Samplers[0]
+	||	S.Textures[1]!=BatchState.Textures[1] || S.Samplers[1]!=BatchState.Samplers[1] )
+	{
+		VkDescriptorSet Sets[2];
+		for( INT i=0; i<2; i++ )
+			Sets[i] = GetTextureSet( (FVulkanTexture*)S.Textures[i], S.Samplers[i] );
+		vkCmdBindDescriptorSets( DrawCommands, VK_PIPELINE_BIND_POINT_GRAPHICS, SceneLayout, 0, 2, Sets, 0, NULL );
+	}
+	if( !BatchStateValid || appMemcmp(&S.Constants, &BatchState.Constants, sizeof(S.Constants))!=0 )
+		vkCmdPushConstants( DrawCommands, SceneLayout, VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(S.Constants), &S.Constants );
+	unguard;
+}
+
+//
+// Draws the batch, from the frame's memory.
+//
+void UVulkanRenderDevice::DrawBatch( UBOOL Lines )
+{
+	guard(UVulkanRenderDevice::DrawBatch);
+	VkBuffer VertexBuffer, IndexBuffer;
+	DWORD VertexOffset, IndexOffset;
+	BYTE* Verts = AllocateStream( NumBatchVerts * sizeof(FHardwareVertex), 16, VertexBuffer, VertexOffset );
+	appMemcpy( Verts, &BatchVerts(0), NumBatchVerts * sizeof(FHardwareVertex) );
+	BYTE* Indices = AllocateStream( NumBatchIndices * sizeof(DWORD), 4, IndexBuffer, IndexOffset );
+	appMemcpy( Indices, &BatchIndices(0), NumBatchIndices * sizeof(DWORD) );
+	VkDeviceSize Offset = VertexOffset;
+	vkCmdBindVertexBuffers( DrawCommands, 0, 1, &VertexBuffer, &Offset );
+	vkCmdBindIndexBuffer( DrawCommands, IndexBuffer, IndexOffset, VK_INDEX_TYPE_UINT32 );
+	vkCmdDrawIndexed( DrawCommands, NumBatchIndices, 1, 0, 0, 0 );
+	unguard;
+}
+
+//
+// The last frame, copied to memory the CPU reads.
+//
+UBOOL UVulkanRenderDevice::ReadFrame( TArray<DWORD>& Pixels )
+{
+	guard(UVulkanRenderDevice::ReadFrame);
+	WaitForFrame();
+	VkBufferCreateInfo BufferInfo = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
+	BufferInfo.size		= FrameX * FrameY * 4;
+	BufferInfo.usage	= VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+	VmaAllocationCreateInfo AllocInfo = {};
+	AllocInfo.usage	= VMA_MEMORY_USAGE_AUTO;
+	AllocInfo.flags	= VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT|VMA_ALLOCATION_CREATE_MAPPED_BIT;
+	VkBuffer Buffer;
+	VmaAllocation Allocation;
+	VmaAllocationInfo Result;
+	if( !Check( vmaCreateBuffer(Allocator, &BufferInfo, &AllocInfo, &Buffer, &Allocation, &Result), TEXT("vmaCreateBuffer") ) )
+		return 0;
+	VkCommandBufferBeginInfo Begin = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
+	Begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+	vkBeginCommandBuffer( OneTimeCommands, &Begin );
+	Barrier
+	(
+		OneTimeCommands, ColorImage, VK_IMAGE_ASPECT_COLOR_BIT,
+		VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+		VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_NONE,
+		VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT
+	);
+	VkBufferImageCopy Copy = {};
+	Copy.imageSubresource.aspectMask	= VK_IMAGE_ASPECT_COLOR_BIT;
+	Copy.imageSubresource.layerCount	= 1;
+	Copy.imageExtent					= { (DWORD)FrameX, (DWORD)FrameY, 1 };
+	vkCmdCopyImageToBuffer( OneTimeCommands, ColorImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, Buffer, 1, &Copy );
+	Barrier
+	(
+		OneTimeCommands, ColorImage, VK_IMAGE_ASPECT_COLOR_BIT,
+		VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+		VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_NONE,
+		VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_NONE
+	);
+	VkMemoryBarrier2 HostRead = { VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 };
+	HostRead.srcStageMask	= VK_PIPELINE_STAGE_2_COPY_BIT;
+	HostRead.srcAccessMask	= VK_ACCESS_2_TRANSFER_WRITE_BIT;
+	HostRead.dstStageMask	= VK_PIPELINE_STAGE_2_HOST_BIT;
+	HostRead.dstAccessMask	= VK_ACCESS_2_HOST_READ_BIT;
+	VkDependencyInfo Dependency = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+	Dependency.memoryBarrierCount	= 1;
+	Dependency.pMemoryBarriers		= &HostRead;
+	vkCmdPipelineBarrier2( OneTimeCommands, &Dependency );
+	vkEndCommandBuffer( OneTimeCommands );
+	VkCommandBufferSubmitInfo Commands = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO };
+	Commands.commandBuffer = OneTimeCommands;
+	VkSubmitInfo2 Submit = { VK_STRUCTURE_TYPE_SUBMIT_INFO_2 };
+	Submit.commandBufferInfoCount	= 1;
+	Submit.pCommandBufferInfos		= &Commands;
+	UBOOL Read = 0;
+	if( Check( vkQueueSubmit2(Queue, 1, &Submit, FrameFence), TEXT("vkQueueSubmit2") ) )
+	{
+		vkWaitForFences( Device, 1, &FrameFence, VK_TRUE, UINT64_MAX );
+		vkResetFences( Device, 1, &FrameFence );
+		vkResetCommandBuffer( OneTimeCommands, 0 );
+		vmaInvalidateAllocation( Allocator, Allocation, 0, VK_WHOLE_SIZE );
+		Pixels.Empty( FrameX * FrameY );
+		Pixels.Add( FrameX * FrameY );
+		appMemcpy( &Pixels(0), Result.pMappedData, FrameX * FrameY * 4 );
+		Read = 1;
+	}
+	vmaDestroyBuffer( Allocator, Buffer, Allocation );
+	return Read;
+	unguard;
+}
+
+/*-----------------------------------------------------------------------------
+	The End.
+-----------------------------------------------------------------------------*/

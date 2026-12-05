@@ -1,0 +1,23 @@
+# The modern Windows toolchain (PLAN.md M9, M21): MSVC from Visual Studio
+# 2026 and a Windows 10/11 SDK, downloaded from Microsoft's own servers by
+# msvc-wine's vsdownload.py and run under Wine. tools/setup_msvc installs it
+# into ~/.cache/defiant/msvc/; it is never committed (AGENTS.md Hard Rule 5).
+#
+# The versions match what GitHub's windows-2025 runners have (Visual Studio
+# 2026 18.12, whose default toolset is MSVC 14.52, and the one SDK they
+# install), so the CI build and the local one use the same compiler.
+
+[msvc_wine]
+repo = "https://github.com/mstorsjo/msvc-wine"
+commit = "5dd115047b7ddcbb53cbc8b5b14163a20f4334fe"
+
+[msvc]
+# Visual Studio's major version, and the MSVC and SDK versions vsdownload.py
+# picks from its manifest.
+major = 18
+msvc = "14.52"
+sdk = "10.0.26100"
+# The compiler and SDK directories they unpack to, which the CMake
+# toolchain file (cmake/msvc-wine.cmake) checks for.
+msvc_dir = "14.52.37025"
+sdk_dir = "10.0.26100.0"

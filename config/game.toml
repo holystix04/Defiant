@@ -1,0 +1,45 @@
+# The game install and the test copy built from it (PLAN.md §9).
+# The install path is local: set DEFIANT_GAME_DIR to point at yours.
+
+[install]
+default = "~/Games/DS9TheFallen"
+sha1_list = "game.sha1"
+
+# The installed DS9.exe carries a no-CD patch: the GFileManager->FileSize
+# call in the CD-check loop was replaced with NOPs. The test copy gets the
+# retail bytes back; the check is then satisfied through CdPath.
+[retail_ds9]
+file = "system/DS9.exe"
+offset = 0xC495
+patched = "909090"
+retail = "ff5208"
+sha1 = "5eda70884821db0c5ee287c2dfe5c1a20bf2fd77"
+
+# DS9.exe's CD check reads CdPath from this registry key (note the double
+# space in the key name), copies it into Core's GCdPath, then looks for
+# <CdPath>\Textures\modeling.utx. Core.dll in this build never reads CdPath
+# from DS9.ini, so the ini route does not work. The test copy's own Wine
+# prefix gets the value, pointing at the copy itself (no trailing backslash:
+# the launcher adds one). The key is read through the 32-bit registry view.
+[registry]
+key = 'HKLM\SOFTWARE\The Collective Studios inc.\Deep Space Nine  The Fallen\ds9thefallen'
+value = "CdPath"
+
+# Left behind by a run that did not exit cleanly; the launcher answers it
+# with a recovery-mode dialog, so the test copy never keeps one.
+[stale]
+files = ["system/Running.ini"]
+
+# The game prefix always runs in a Wine virtual desktop of this size, so a
+# run never switches the real display's mode (the retail SoftDrv asks for
+# 640x400).
+[desktop]
+size = "1024x768"
+
+# The retail disc image, read (never written) to repair the test copy's data
+# files when they differ from the disc's (the Maps/, Textures/ and Sounds/
+# entries of the install manifest, config/disc-v1.0.sha1). The path is local:
+# set DEFIANT_ISO to point at yours.
+[disc]
+default = "~/Games/DS9TheFallen.iso"
+sha1_list = "disc-v1.0.sha1"

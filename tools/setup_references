@@ -1,0 +1,52 @@
+#!/usr/bin/env python3
+"""Fetch and verify the reference sources Defiant builds on (AGENTS.md).
+
+    tools/setup_references           fetch if needed, then verify
+    tools/setup_references --verify  verify what is on disk only
+
+Each reference is described by config/reference/<name>.toml (where it comes
+from, the pinned commit, and a SHA-256 list of every file) and is checked out
+into ~/.cache/defiant/<name>/. Nothing from these trees is committed except
+files we adapt, which keep their original notices.
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+import tomllib
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from defiant import env, hashes  # noqa: E402
+
+
+def log(msg: str) -> None:
+    print(f"setup_references: {msg}", flush=True)
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--verify", action="store_true", help="verify what is on disk only")
+    args = ap.parse_args()
+
+    ok = True
+    for toml in sorted((env.CONFIG / "reference").glob("*.toml")):
+        with open(toml, "rb") as f:
+            for name, ref in tomllib.load(f).items():
+                dest = env.CACHE / name
+                if not args.verify:
+                    log(f"fetching {ref['repo']} at {ref['commit'][:12]}")
+                    env.git_checkout(ref["repo"], ref["commit"], dest)
+                    tree = env.git("rev-parse", "HEAD^{tree}", cwd=dest)
+                    if tree != ref["tree"]:
+                        log(f"{name}: tree {tree} is not the pinned {ref['tree']}")
+                        ok = False
+                expected = hashes.read_list(toml.parent / ref["sha256_list"])
+                ok = hashes.verify_tree(dest, expected, log) and ok
+    sys.exit(0 if ok else 1)
+
+
+if __name__ == "__main__":
+    main()

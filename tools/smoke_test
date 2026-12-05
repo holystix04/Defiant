@@ -1,0 +1,179 @@
+#!/usr/bin/env python3
+"""Smoke-test the game in the test copy (PLAN.md §9): our Linux executable
+natively, or DS9.exe under Wine.
+
+For each map: start the game on it, wait until the level is up, let it run for
+a fixed time, then stop it. A map fails when:
+  - the game exits on its own, or never brings the requested level up;
+  - a message box opens (a modal dialog would hang the run): Windows' own,
+    seen through Wine, or the game's, whose text it logs first;
+  - it crashes;
+  - the log has a Critical line;
+  - the log has an error or warning that the baseline doesn't have.
+
+The baseline is the set of error/warning lines the *original* binaries log
+on each map. Record it once with --record-baseline on a fresh test copy. It
+is game output, so it stays in ~/.cache/defiant/smoke/ and is never committed.
+
+The log is read as the game runs (harness.launch), not from DS9.log, which
+is buffered and not flushed when the game is stopped.
+
+    tools/smoke_test                       every map in maps/
+    tools/smoke_test Title M01_KiraL1A     just these maps
+    tools/smoke_test --record-baseline     record the original binaries' baseline
+    tools/smoke_test --visible             run on your display (no Xvfb needed)
+
+Needs xvfb-run (package xorg-server-xvfb) unless --visible is given. Under
+Wine the game runs in a virtual desktop, so the screen mode never changes.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import queue
+import re
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from defiant import env  # noqa: E402
+from defiant import harness  # noqa: E402
+
+SMOKE = env.CACHE / "smoke"
+BASELINE = SMOKE / "baseline.json"
+
+# Log names whose lines are problems, plus "Log: ERROR..." style lines.
+PROBLEM = re.compile(r"^(Critical|Error|Warning|ScriptWarning|ExecWarning):|^\w+: (ERROR|WARN(ING)?)\b")
+
+
+def log(msg: str) -> None:
+    print(f"smoke_test: {msg}", flush=True)
+
+
+def normalise(line: str) -> str:
+    """Make a problem line comparable across runs: object numbers and
+    addresses differ from run to run."""
+    return re.sub(r"0x[0-9A-Fa-f]+|\d+", "#", line)
+
+
+def run_map(map_name: str, args) -> dict:
+    (env.GAME_COPY / "system" / "Running.ini").unlink(missing_ok=True)
+    proc, lines = harness.launch([f"{map_name}.dsm", "-nosound"], visible=args.visible)
+
+    result = {"map": map_name, "log": [], "problems": [], "failures": []}
+    up_marker = f"Bringing Level {map_name}.MyLevel up for play".lower()
+    started = time.monotonic()
+    up_at = None
+    eof = False
+    while True:
+        now = time.monotonic()
+        if up_at is not None and now - up_at >= args.seconds:
+            break
+        if up_at is None and now - started >= args.load_timeout:
+            result["failures"].append(f"level not up after {args.load_timeout}s")
+            break
+        try:
+            item = lines.get(timeout=0.5)
+        except queue.Empty:
+            if proc.poll() is not None and eof:
+                break
+            continue
+        if item is None:
+            eof = True
+            if proc.poll() is not None:
+                break
+            continue
+        kind, line = item
+        if kind == harness.LOG_LINE:
+            result["log"].append(line)
+            if line.lower().startswith("log: " + up_marker):
+                up_at = time.monotonic()
+            if PROBLEM.search(line):
+                result["problems"].append(line)
+        elif kind == harness.MESSAGE_BOX:
+            result["failures"].append(f"message box: {line}")
+            break
+        else:
+            result["failures"].append(line)
+
+    if proc.poll() is not None:
+        result["failures"].append(f"game exited on its own (status {proc.returncode})")
+    harness.end_game(proc)
+
+    if any(l.startswith("Critical:") for l in result["problems"]):
+        result["failures"].append("Critical lines in the log")
+    result["seconds"] = round(time.monotonic() - started, 1)
+    return result
+
+
+def all_maps() -> list[str]:
+    return sorted(p.stem for p in (env.GAME_COPY / "maps").glob("*.dsm"))
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("maps", nargs="*", help="map names without .dsm (default: all)")
+    ap.add_argument("--seconds", type=float, default=15, help="run time once the level is up (default 15)")
+    ap.add_argument("--load-timeout", type=float, default=120, help="seconds allowed to bring the level up")
+    ap.add_argument("--record-baseline", action="store_true", help="record the original binaries' problems")
+    ap.add_argument("--visible", action="store_true", help="run on the current display instead of Xvfb")
+    args = ap.parse_args()
+
+    harness.display_wrapper(args.visible)  # fails early if Xvfb is missing
+    if not harness.game_exe().is_file():
+        sys.exit("error: no test copy; run tools/make_test_copy")
+    maps = args.maps or all_maps()
+    known = set(all_maps())
+    unknown = [m for m in maps if m not in known]
+    if unknown:
+        sys.exit(f"error: unknown maps: {', '.join(unknown)}")
+
+    # Recording adds to the baseline: the game logs a few timing-dependent
+    # warnings (AI paths, dialog lines) on some runs and not others, so
+    # several recorded runs of the original binaries make a better baseline.
+    baseline = json.loads(BASELINE.read_text()) if BASELINE.is_file() else {}
+    if not baseline and not args.record_baseline:
+        log("no baseline recorded: errors and warnings are reported but do not fail")
+
+    run_dir = SMOKE / time.strftime("%Y%m%d-%H%M%S")
+    run_dir.mkdir(parents=True)
+
+    failed = []
+    for name in maps:
+        for attempt in (1, 2):
+            r = run_map(name, args)
+            (run_dir / f"{name}.log").write_text("\n".join(r["log"]) + "\n")
+            seen = {normalise(l) for l in r["problems"]}
+            new = sorted(seen - set(baseline.get(name, []))) if baseline and not args.record_baseline else []
+            # Only new warnings, nothing worse: run it once more, since some
+            # warnings depend on timing; fail if they show up again.
+            if new and not r["failures"] and attempt == 1:
+                log(f"retry {name}: {len(new)} new error/warning lines, e.g. {new[0]!r}")
+                continue
+            break
+        if args.record_baseline:
+            baseline[name] = sorted(seen | set(baseline.get(name, [])))
+        elif new:
+            r["failures"].append(f"{len(new)} new error/warning lines, e.g. {new[0]!r}")
+        status = "FAIL" if r["failures"] else "ok"
+        log(f"{status:4} {name} ({r['seconds']}s, {len(r['log'])} log lines, {len(seen)} distinct problems)")
+        for f in r["failures"]:
+            log(f"       {f}")
+        if r["failures"]:
+            failed.append(name)
+
+    if args.record_baseline:
+        if failed:
+            log("not saving the baseline: some maps failed with the original binaries")
+        else:
+            BASELINE.write_text(json.dumps(baseline, indent=1, sort_keys=True) + "\n")
+            log(f"baseline saved: {BASELINE}")
+    log(f"{len(maps) - len(failed)}/{len(maps)} maps passed; logs in {run_dir}")
+    sys.exit(1 if failed else 0)
+
+
+if __name__ == "__main__":
+    main()

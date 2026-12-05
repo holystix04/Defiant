@@ -1,0 +1,6 @@
+# Editor.dll: UnrealEd. The game needs only its brush builders.
+# tools/gen_classes reads its exports.
+
+[module]
+binary = "system/Editor.dll"
+base = 0x10200000

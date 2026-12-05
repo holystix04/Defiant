@@ -1,0 +1,14 @@
+# The retail binaries (PLAN.md §3), which the build takes exports, imports
+# and resources from. Paths are relative to the game install.
+1aa421660ec59354532236c3fabe7b869348c45c  system/Core.dll
+71df921bf6f07cd02dc7396457afd5fb923a5c2e  system/Engine.dll
+cc82e7f87901ce191865f15be1f18d2802b0af88  system/Render.dll
+49dc95f54bedc43b972102be2bc9b07fe2ba64c4  system/Window.dll
+168b28ed4a95cb1d587ed3ebe54f8546386d039e  system/WinDrv.dll
+2018de88de08ab2ecbb3431edd3ee34bd75471e7  system/D3DDrv.dll
+4b4d18ae35109af510f2d40d1835b59f3619a04d  system/OpenGLDrv.dll
+a8abe638558f42864a98e731e2906db7d2f6f985  system/Miles.dll
+7e6cfac94caf62125bab9e72d3a66163dd467e21  system/IpDrv.dll
+04f78554796add184747704a5fbec8a5ac557f7d  system/SoftDrv.dll
+74d3c771217d739be9c7abc60b40be7e1c3705b7  system/Fire.dll
+442d58d5dea08b4f8116b5cb73e566d410c61011  system/DS9.exe

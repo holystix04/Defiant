@@ -1,0 +1,23 @@
+#!/bin/sh
+# Runs one of MSVC's tools under Wine, through msvc-wine's wrappers in
+# ~/.cache/defiant/msvc (tools/setup_msvc). cl, link, lib, rc, mt and fxc
+# in x64/ are links to this script: the link's name says which tool to run,
+# and its directory which target (msvc-wine's bin/x64). msvc-wine has no
+# wrapper of its own for fxc, the Windows SDK's shader compiler, so it runs
+# through msvc-wine's wine-msvc.sh, which gives Wine the paths as it can
+# take them.
+#
+# The tools get their own Wine prefix, kept apart from the game's, and Wine
+# is told not to offer to install Mono or Gecko.
+cache=${DEFIANT_CACHE:-$HOME/.cache/defiant}
+arch=$(basename "$(dirname "$0")")
+export WINEPREFIX="$cache/wine-msvc"
+export WINEDEBUG=${WINEDEBUG:--all}
+export WINEDLLOVERRIDES="mscoree,mshtml="
+tool=$(basename "$0")
+if [ "$tool" = fxc ]; then
+	# With the SDK's own compiler, beside fxc.exe, not Wine's (whose
+	# vkd3d-shader garbles /Fh): after msvcenv.sh, which sets the overrides.
+	exec bash -c '. "$0/msvcenv.sh" && export WINEDLLOVERRIDES="$WINEDLLOVERRIDES;d3dcompiler_47=n" && exec "$0/wine-msvc.sh" "$SDKBINDIR/fxc.exe" "$@"' "$cache/msvc/bin/$arch" "$@"
+fi
+exec "$cache/msvc/bin/$arch/$tool" "$@"

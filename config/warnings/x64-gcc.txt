@@ -1,0 +1,27 @@
+# The warnings the x64-gcc build has: the file, the warning and its text.
+# tools/check fails on any other; tools/check --update-warnings rewrites this.
+src/C3D/src/C3DCompQuat.cpp: -Wmaybe-uninitialized: ‘Neg’ may be used uninitialized
+src/C3D/src/C3DQuat.cpp: -Wunused-but-set-variable: variable ‘Left’ set but not used
+src/Core/Src/UnCache.cpp: -Wunused-but-set-variable: variable ‘MemoryCount’ set but not used
+src/Core/Src/UnObj.cpp: -Wunused-but-set-variable: variable ‘HashCount’ set but not used
+src/Core/Src/UnObj.cpp: -Wunused-but-set-variable: variable ‘ObjCount’ set but not used
+src/Core/Src/UnObj.cpp: -Wunused-but-set-variable: variable ‘ThisName’ set but not used
+src/Engine/Src/CTVEUnPawn.cpp: -Wunused-variable: unused variable ‘EndTime’
+src/Engine/Src/CTVEUnPawn.cpp: -Wunused-variable: unused variable ‘MoveSquared’
+src/Engine/Src/CTVEUnPawn.cpp: -Wunused-variable: unused variable ‘StartTime’
+src/Engine/Src/CTVEUnPhysic.cpp: -Wunused-but-set-variable: variable ‘DesiredDir’ set but not used
+src/Engine/Src/CTVEUnPhysic.cpp: -Wunused-but-set-variable: variable ‘OldHitNormal’ set but not used
+src/Engine/Src/CTVEUnPhysic.cpp: -Wunused-but-set-variable: variable ‘VelDir’ set but not used
+src/Engine/Src/CTVEUnPhysic.cpp: -Wunused-variable: unused variable ‘MoveHeight’
+src/Engine/Src/UnDemoRec.cpp: -Wunused-but-set-variable: variable ‘PlayedThisTick’ set but not used
+src/Engine/Src/UnDemoRec.cpp: -Wunused-variable: unused variable ‘Spectator’
+src/Engine/Src/UnLevAct.cpp: -Wunused-variable: unused variable ‘EndTime’
+src/Engine/Src/UnLevAct.cpp: -Wunused-variable: unused variable ‘StartTime’
+src/Engine/Src/UnPhysic.cpp: -Wunused-but-set-variable: variable ‘subLoc’ set but not used
+src/Engine/Src/UnPhysic.cpp: -Wunused-but-set-variable: variable ‘subMove’ set but not used
+src/Engine/Src/UnScript.cpp: -Wunused-variable: unused variable ‘HitLocation’
+src/Engine/Src/UnTrace.cpp: -Wunused-but-set-variable: variable ‘Hit’ set but not used
+src/Fire/Src/UnFractal.cpp: -Wunused-variable: unused variable ‘LastRight’
+src/IpDrv/Src/InternetLink.cpp: -Wunused-variable: unused variable ‘ValidationLen’
+src/Render/Src/UnLight.cpp: -Wunused-variable: unused variable ‘Diffuse’
+src/Render/Src/UnLight.cpp: -Wunused-variable: unused variable ‘RadiusMult’

@@ -1,0 +1,19 @@
+// What the scene shaders share: the constants of a draw (VulkanDrv.h,
+// FSceneConstants, has the same layout).
+
+// What the draw does (FSceneConstants::Flags).
+const uint SCENE_Texture0			= 1u;	// Stage 0 samples its texture; else the diffuse color is all.
+const uint SCENE_BlendDiffuseAlpha	= 2u;	// Stage 0 blends the texture over the diffuse color by its alpha.
+const uint SCENE_Texture1			= 4u;	// Stage 1 multiplies by its texture.
+const uint SCENE_Specular			= 8u;	// The specular color is added.
+const uint SCENE_AlphaTest			= 16u;	// Alpha must be over a half to draw.
+const uint SCENE_Fog				= 32u;	// Table fog.
+
+layout(push_constant) uniform SceneConstants
+{
+	vec4	FogColor;
+	vec2	ScreenScale;	// 2 / the frame's width and height.
+	float	FogEnd;
+	float	FogScale;		// 1 / (end - start).
+	uint	Flags;
+} C;

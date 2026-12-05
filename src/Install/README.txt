@@ -1,0 +1,110 @@
+Star Trek: Deep Space Nine - The Fallen
+=======================================
+
+This folder holds Defiant, a new build of the 2002 game made to run on
+current systems. The game's data is not included: it comes from your own
+retail CD-ROM.
+
+What you need
+-------------
+
+- Windows 10 or 11, 64-bit; or a 64-bit Linux as new as Ubuntu 24.04,
+  with X11 or Wayland.
+- On Windows, a graphics driver with Direct3D 12 (feature level 11.0) or
+  Vulkan 1.3; on Linux, one with Vulkan 1.3.
+- The retail CD-ROM, version 1.0.
+
+Installing
+----------
+
+1. Make an image of the disc, a .iso file, and put it in this folder,
+   beside the System folder. (A .bin/.cue, .mdf or .nrg image has to be
+   turned into a .iso first.)
+2. Start System/DS9.exe (System/DS9 on Linux).
+
+The first time, the game copies its data out of the image into this folder
+and checks every file against the list of the disc's files it carries. That
+takes a minute or two. The image is only read: it stays where it is, and
+you can delete it afterwards if you like.
+
+Instead of an image here, you can start the game once with
+
+    DS9.exe -install=<path>        (on Linux, ./DS9 -install=<path>)
+
+where <path> is the image somewhere else, the drive the disc is in, or a
+folder with a copy of the disc's files. The same option installs the data
+again over an earlier install.
+
+Only the retail disc, version 1.0, is supported for now. If a file on the
+disc doesn't match, the install stops and says which one; System/Install.log
+keeps what it did.
+
+Your settings, saves and logs stay in this folder, as they did with the
+original game.
+
+Settings
+--------
+
+The game's own menus set what they always did. The newer settings are in
+System/DS9.ini, which the game writes on its first start; change them
+while the game is not running.
+
+In [WinDrv.WindowsClient]:
+
+  FullscreenViewportX, FullscreenViewportY
+      The full-screen size. 0 and 0 take the desktop's size. Full screen
+      is a borderless window over the whole display, whatever the size.
+  HorPlusFOV=True
+      On a wide frame, keep the height of view a 4:3 frame has and see more
+      at the sides. False crops the view instead, as the original did.
+  MenusAt4By3=True
+      On a wide frame, draw the menus in a 4:3 part in the middle.
+  OptionsScale=0
+      The size of the options window (Options in the main menu), which
+      the original drew the same size in pixels at any resolution, so it
+      looked small on a large display. 0 picks the largest whole size
+      that fits the screen: 2 at 1920x1080, 3 at 2560x1440, 4 at
+      3840x2160. 1 draws it at the original's size; 2, 3 and so on pick
+      a size of your own.
+  MaxFrameRate=0
+      The most frames a second, 10 or more. 0 leaves only the game's own
+      limit, 200: its world can't tick faster than that, and would run
+      fast if it did. On a display faster than 200 Hz, a rate it divides
+      evenly (120 at 240 Hz, say) moves more smoothly.
+  UseGamepad=True
+      Play with a gamepad, plugged in at any time. The default controls:
+      the sticks move and look, the right trigger fires, the left one
+      alt-fires, A jumps, B crouches, Y changes weapon, X uses the selected
+      item, the shoulder buttons go through the items, and the pad picks
+      weapons. In [Engine.Input] of User.ini they are Joy1 to Joy16, JoyX,
+      JoyY, JoyU and JoyV, and JoyPovUp and the like.
+  RawMouse=True
+      The mouse's own motion, without the desktop's acceleration.
+
+On Windows the game draws with Direct3D 12, or with Vulkan if you
+choose: in Options, Video, Change restarts the game and asks which. (In
+DS9.ini, GameRenderDevice and WindowedRenderDevice in [Engine.Engine] are
+D3D12Drv.D3D12RenderDevice or VulkanDrv.VulkanRenderDevice.) If the one
+chosen can't start, the game tries the other. On Linux it draws with
+Vulkan.
+
+In [VulkanDrv.VulkanRenderDevice], which the game adds to DS9.ini, and in
+[D3D12Drv.D3D12RenderDevice] on Windows:
+
+  UseVSync=False
+      True waits for the display's refresh, as the original did in full
+      screen, without tearing.
+  MultiSamples=1
+      Smoother edges: 2, 4 or 8 samples a pixel. 1 draws as the original.
+  Anisotropy=1
+      Sharper textures at a slant: up to 16. 1 filters as the original.
+
+Brightness is the game's own setting (F11, or the menus); it no longer
+changes the whole desktop's gamma.
+
+Licenses
+--------
+
+The Licenses folder holds the licenses of the third-party code built into
+the game: SDL, miniaudio, volk, the Vulkan Memory Allocator, the Vulkan
+headers, stb, unshield and zlib.

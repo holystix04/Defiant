@@ -1,0 +1,214 @@
+#!/usr/bin/env python3
+"""Run the checks a pull request needs (AGENTS.md, PLAN.md §9).
+
+    tools/check                       the builds
+    tools/check --smoke               ... and the run-time gates on one build:
+                                      smoke, screenshot and replay tests
+    tools/check --smoke --build x64   ... on another build (see below)
+    tools/check --only x64-gcc        just this build (repeatable)
+    tools/check --update-warnings     take the builds' warnings as the new baselines
+
+1. The generated headers (tools/gen_classes --check).
+2. The builds, each from scratch into build/<build>/system/:
+   - on Linux, x64-gcc and x64-clang (the Linux executable, PLAN.md §8,
+     phase 6), and MSVC's x64 under Wine (the x64-msvc-wine preset);
+   - on Windows, from an x64 developer prompt, x64-msvc.
+   Each build's warnings are compared with its baseline in
+   config/warnings/<build>.txt: a warning the baseline doesn't have fails
+   the check (PLAN.md §8: no new compiler warnings). Fixing a warning is
+   welcome; --update-warnings then takes it off the baseline.
+3. With --smoke, the gates that run the game, with --build's executable
+   laid over the test copy (tools/make_test_copy --overlay): x64-gcc by
+   default on Linux, x64-msvc on Windows; x64-clang, or x64-msvc under
+   Wine, on request ("x64" names the MSVC one):
+   - the smoke test on every map (tools/smoke_test);
+   - the screenshot test on every map that has references
+     (tools/screenshot_test);
+   - every replay session (tools/replay_test), within the tolerances of
+     PLAN.md M38.
+   Their references are local (~/.cache/defiant/harness/): the screenshots
+   from the phase 1 build (but two cameras, which the 64-bit builds have
+   their own pictures of), the replays from phase 5's (PLAN.md M60, M63);
+   a gate with no references fails and says how to take them.
+"""
+
+from __future__ import annotations
+
+import argparse
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from defiant import env, harness  # noqa: E402
+
+TOOLS = env.REPO / "tools"
+# The modules whose <Module>Classes.h tools/gen_classes writes.
+GENERATED = ["Engine", "IpDrv", "Editor"]
+LINUX = sys.platform.startswith("linux")
+# Every build this host checks, and the one --smoke runs by default.
+BUILDS = ["x64-gcc", "x64-clang", "x64-msvc"] if LINUX else ["x64-msvc"]
+DEFAULT_BUILD = "x64-gcc" if LINUX else "x64-msvc"
+ALIASES = {"x64": "x64-msvc", "gcc": "x64-gcc", "clang": "x64-clang"}
+
+
+def preset(name: str) -> str:
+    """The CMake preset of a build: MSVC's run under Wine off Windows."""
+    return f"{name}-wine" if name.endswith("-msvc") and sys.platform != "win32" else name
+
+
+def build_dir(name: str) -> Path:
+    return env.REPO / "build" / name
+
+
+def warnings_file(name: str) -> Path:
+    return env.CONFIG / "warnings" / f"{name}.txt"
+
+
+# A compiler, assembler or linker warning, as MSVC prints it: "<file>(<line>):
+# warning C4100: ...", "LINK : warning LNK4044: ...", "cl : Command line
+# warning D9025: ...".
+WARNING = re.compile(r"^(?P<file>\S*?)(?:\(\d+(?:,\d+)?\))?\s*:\s*(?:Command line )?warning (?P<code>[A-Z]+\d+)\s*:\s*(?P<text>.*)$")
+# As GCC and Clang print one: "<file>:<line>:<column>: warning: ... [-Wflag]".
+GNU_WARNING = re.compile(r"^(?P<file>[^\s:][^:]*):\d+:(?:\d+:)? warning: (?P<text>.*?)(?: \[(?P<code>-W[^\]]+)\])?$")
+
+
+def step(name: str) -> None:
+    print(f"check: {name}", flush=True)
+
+
+def run(*cmd: str) -> bool:
+    return subprocess.run([str(c) for c in cmd], cwd=env.REPO).returncode == 0
+
+
+def warning_key(line: str) -> str | None:
+    """A warning as the baseline lists it: the file under src/, the warning
+    and its message, without the line number, which moves with any edit
+    nearby."""
+    line = line.strip()
+    m = WARNING.match(line.replace("\\", "/")) or GNU_WARNING.match(line)
+    if not m:
+        return None
+    path = re.sub(r"^[zZ]:", "", m["file"])
+    repo = str(env.REPO).replace("\\", "/") + "/"
+    if path.lower().startswith(repo.lower()):
+        path = path[len(repo):]
+    # A module's sources reach Core's headers as src/<Module>/../Core/...
+    path = re.sub(r"^src/[^/]+/\.\./", "src/", path)
+    code = (m["code"] or "warning").rstrip("=")
+    return f"{path}: {code}: {m['text'].strip()}"
+
+
+def build(name: str) -> set[str] | None:
+    """Configure and build from scratch; the distinct warnings, or None if
+    the build failed. (A header's warning comes once for every file that
+    includes it; it counts once here, so a new file doesn't add to it.)"""
+    if not run("cmake", "--preset", preset(name)):
+        return None
+    proc = subprocess.run(["cmake", "--build", "--preset", preset(name), "--clean-first"], cwd=env.REPO,
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+    warnings: set[str] = set()
+    for line in proc.stdout.splitlines():
+        if (key := warning_key(line)) is not None:
+            warnings.add(key)
+        elif "error" in line.lower() or line.startswith("FAILED"):
+            print(line)
+    if proc.returncode:
+        return None
+    return warnings
+
+
+def read_baseline(name: str) -> set[str]:
+    path = warnings_file(name)
+    if not path.is_file():
+        return set()
+    return {line for line in path.read_text().splitlines() if line and not line.startswith("#")}
+
+
+def write_baseline(name: str, warnings: set[str]) -> None:
+    path = warnings_file(name)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lines = [f"# The warnings the {name} build has: the file, the warning and its text.",
+             "# tools/check fails on any other; tools/check --update-warnings rewrites this.",
+             *sorted(warnings)]
+    path.write_text("\n".join(lines) + "\n")
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--smoke", action="store_true", help="also run the gates that run the game")
+    ap.add_argument("--update-warnings", action="store_true", help="take the builds' warnings as the baselines")
+    ap.add_argument("--build", default=DEFAULT_BUILD, choices=BUILDS + list(ALIASES),
+                    help=f"the build --smoke runs (default {DEFAULT_BUILD})")
+    ap.add_argument("--only", action="append", choices=BUILDS + list(ALIASES),
+                    help="check only this build (repeatable); the default is every build")
+    args = ap.parse_args()
+    args.build = ALIASES.get(args.build, args.build)
+    failures = []
+
+    step("generated headers")
+    for m in GENERATED:
+        if not run(TOOLS / "gen_classes", m, "--check"):
+            failures.append(f"src/{m}/Inc/{m}Classes.h is stale; run tools/gen_classes {m}")
+
+    # On Windows, the developer prompt sets up one target's compiler.
+    if args.only:
+        builds = list(dict.fromkeys(ALIASES.get(b, b) for b in args.only))
+    else:
+        builds = [args.build] if sys.platform == "win32" else BUILDS
+    for name in builds:
+        step(f"build ({preset(name)})")
+        warnings = build(name)
+        if warnings is None:
+            sys.exit(f"check: FAILED: the build (cmake --build --preset {preset(name)})")
+        path = warnings_file(name).relative_to(env.REPO)
+        if args.update_warnings:
+            write_baseline(name, warnings)
+            print(f"check: {len(warnings)} warnings written to {path}")
+            continue
+        baseline = read_baseline(name)
+        new = sorted(warnings - baseline)
+        for k in new:
+            print(f"check: new warning ({name}): {k}")
+        if new:
+            failures.append(f"{len(new)} new compiler warnings in the {name} build (or fix them, or, for one "
+                            "there is no way around, tools/check --update-warnings)")
+        gone = len(baseline - warnings)
+        if gone:
+            print(f"check: {gone} warnings of {path} are gone; tools/check --update-warnings takes them off")
+
+    if args.smoke:
+        step("test copy")
+        if not run(TOOLS / "make_test_copy", "--overlay", build_dir(args.build) / "system"):
+            sys.exit("check: FAILED: could not make the test copy")
+
+        # The harness picks the references for the build's architecture.
+        harness.REPLAYS = harness.replays_dir()
+
+        step(f"smoke test ({args.build})")
+        if not run(TOOLS / "smoke_test"):
+            failures.append("the smoke test (tools/smoke_test)")
+
+        step("screenshot test")
+        if not any(harness.SHOTS.glob("*/cameras.txt")):
+            failures.append("no screenshot references; take them with tools/screenshot_test --record")
+        elif not run(TOOLS / "screenshot_test"):
+            failures.append("the screenshot test (tools/screenshot_test)")
+
+        step("replay test")
+        if not any(harness.REPLAYS.glob("*/state.txt.gz")):
+            failures.append("no replay sessions; make them with tools/replay_test record or script")
+        elif not run(TOOLS / "replay_test"):
+            failures.append("the replay test (tools/replay_test)")
+
+    for f in failures:
+        print(f"check: FAILED: {f}")
+    if failures:
+        sys.exit(1)
+    print("check: ok" + ("" if args.smoke else " (build only; --smoke runs the game's gates)"))
+
+
+if __name__ == "__main__":
+    main()

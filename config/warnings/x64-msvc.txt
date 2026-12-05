@@ -1,0 +1,176 @@
+# The warnings the x64-msvc build has: the file, the warning and its text.
+# tools/check fails on any other; tools/check --update-warnings rewrites this.
+src/C3D/src/C3DBone.cpp: C4456: declaration of 'Angle' hides previous local declaration
+src/C3D/src/C3DBone.cpp: C4456: declaration of 'Axis' hides previous local declaration
+src/C3D/src/C3DBone.cpp: C4456: declaration of 'Rot' hides previous local declaration
+src/C3D/src/C3DBone.cpp: C4458: declaration of 'Parent' hides class member
+src/C3D/src/C3DCompQuat.cpp: C4456: declaration of 'i' hides previous local declaration
+src/C3D/src/C3DCompQuat.cpp: C4456: declaration of 'j' hides previous local declaration
+src/C3D/src/C3DFlic.cpp: C4310: cast truncates constant value
+src/C3D/src/C3DFlic.cpp: C4458: declaration of 'Pixels' hides class member
+src/C3D/src/C3DMesh.cpp: C4458: declaration of 'Name' hides class member
+src/C3D/src/C3DMeshState.cpp: C4456: declaration of 'v' hides previous local declaration
+src/Core/Inc/FMallocWindows.h: C4456: declaration of 'i' hides previous local declaration
+src/Core/Inc/FRiffChunk.h: C4458: declaration of 'FourCC' hides class member
+src/Core/Inc/UFactory.h: C4458: declaration of 'Class' hides class member
+src/Core/Inc/UFactory.h: C4458: declaration of 'Name' hides class member
+src/Core/Inc/UnTemplate.h: C4458: declaration of 'Data' hides class member
+src/Core/Src/UFactory.cpp: C4456: declaration of 'i' hides previous local declaration
+src/Core/Src/UnClass.cpp: C4458: declaration of 'Index' hides class member
+src/Core/Src/UnCorSc.cpp: C4458: declaration of 'Class' hides class member
+src/Core/Src/UnCorSc.cpp: C4458: declaration of 'Index' hides class member
+src/Core/Src/UnCorSc.cpp: C4458: declaration of 'Name' hides class member
+src/Core/Src/UnCorSc.cpp: C4458: declaration of 'Outer' hides class member
+src/Core/Src/UnCoreNet.cpp: C4458: declaration of 'Class' hides class member
+src/Core/Src/UnCoreNet.cpp: C4458: declaration of 'Index' hides class member
+src/Core/Src/UnCoreNet.cpp: C4458: declaration of 'Name' hides class member
+src/Core/Src/UnLinker.h: C4458: declaration of 'Index' hides class member
+src/Core/Src/UnLinker.h: C4458: declaration of 'LoadFlags' hides class member
+src/Core/Src/UnLinker.h: C4458: declaration of 'Name' hides class member
+src/Core/Src/UnObj.cpp: C4458: declaration of 'Class' hides class member
+src/Core/Src/UnObj.cpp: C4458: declaration of 'Index' hides class member
+src/Core/Src/UnObj.cpp: C4458: declaration of 'Name' hides class member
+src/Core/Src/UnObj.cpp: C4458: declaration of 'Obj' hides class member
+src/Core/Src/UnObj.cpp: C4458: declaration of 'Parent' hides class member
+src/Core/Src/UnProp.cpp: C4458: declaration of 'ElementSize' hides class member
+src/Core/Src/UnProp.cpp: C4458: declaration of 'Index' hides class member
+src/Core/Src/UnProp.cpp: C4458: declaration of 'Name' hides class member
+src/Core/Src/UnProp.cpp: C4458: declaration of 'Value' hides class member
+src/Engine/Inc/EngineClasses.h: C4458: declaration of 'Style' hides class member
+src/Engine/Inc/EngineClasses.h: C4458: declaration of 'Texture' hides class member
+src/Engine/Inc/UnCon.h: C4458: declaration of 'Name' hides class member
+src/Engine/Inc/UnDemoPenLev.h: C4458: declaration of 'Error' hides class member
+src/Engine/Inc/UnObj.h: C4458: declaration of 'iChild' hides class member
+src/Engine/Inc/UnRender.h: C4458: declaration of 'X' hides class member
+src/Engine/Inc/UnRender.h: C4458: declaration of 'Y' hides class member
+src/Engine/Src/CTVEUnPath.cpp: C4456: declaration of 'i' hides previous local declaration
+src/Engine/Src/CTVEUnPawn.cpp: C4189: 'EndTime': local variable is initialized but not referenced
+src/Engine/Src/CTVEUnPawn.cpp: C4189: 'MoveSquared': local variable is initialized but not referenced
+src/Engine/Src/CTVEUnPawn.cpp: C4189: 'StartTime': local variable is initialized but not referenced
+src/Engine/Src/CTVEUnPhysic.cpp: C4189: 'MoveHeight': local variable is initialized but not referenced
+src/Engine/Src/CTVEUnPhysic.cpp: C4458: declaration of 'Floor' hides class member
+src/Engine/Src/CTVEUnPhysic.cpp: C4458: declaration of 'Location' hides class member
+src/Engine/Src/CTVEUnPhysic.cpp: C4458: declaration of 'Region' hides class member
+src/Engine/Src/CTVEUnPhysic.cpp: C4458: declaration of 'bDuck' hides class member
+src/Engine/Src/CTVEUnScript.cpp: C4456: declaration of 'Surf' hides previous local declaration
+src/Engine/Src/CTVEUnScript.cpp: C4458: declaration of 'Brush' hides class member
+src/Engine/Src/CTVEUnScript.cpp: C4458: declaration of 'Class' hides class member
+src/Engine/Src/CTVEUnScript.cpp: C4458: declaration of 'Index' hides class member
+src/Engine/Src/CTVEUnScript.cpp: C4458: declaration of 'Name' hides class member
+src/Engine/Src/CTVEUnScript.cpp: C4458: declaration of 'Region' hides class member
+src/Engine/Src/CTVEUnScript.cpp: C4458: declaration of 'Target' hides class member
+src/Engine/Src/CTVE_ChainSpark.cpp: C4458: declaration of 'Mesh' hides class member
+src/Engine/Src/CTVE_Dialog.cpp: C4458: declaration of 'Line' hides class member
+src/Engine/Src/CTVE_Document.cpp: C4458: declaration of 'Class' hides class member
+src/Engine/Src/CTVE_Document.cpp: C4458: declaration of 'Style' hides class member
+src/Engine/Src/CTVE_Hud.cpp: C4458: declaration of 'FileName' hides class member
+src/Engine/Src/CTVE_Hud.cpp: C4458: declaration of 'Name' hides class member
+src/Engine/Src/CTVE_Spline.cpp: C4458: declaration of 'Level' hides class member
+src/Engine/Src/CTVE_Spline.cpp: C4458: declaration of 'Location' hides class member
+src/Engine/Src/CTVE_Spline.cpp: C4458: declaration of 'Rotation' hides class member
+src/Engine/Src/CTVE_Weather.cpp: C4458: declaration of 'Index' hides class member
+src/Engine/Src/CTVE_Weather.cpp: C4458: declaration of 'Size' hides class member
+src/Engine/Src/CTVE_Weather.cpp: C4458: declaration of 'Velocity' hides class member
+src/Engine/Src/UnActCol.cpp: C4456: declaration of 'Link' hides previous local declaration
+src/Engine/Src/UnActor.cpp: C4458: declaration of 'Index' hides class member
+src/Engine/Src/UnCanvas.cpp: C4458: declaration of 'Color' hides class member
+src/Engine/Src/UnCanvas.cpp: C4458: declaration of 'Font' hides class member
+src/Engine/Src/UnCanvas.cpp: C4458: declaration of 'OrgX' hides class member
+src/Engine/Src/UnCanvas.cpp: C4458: declaration of 'OrgY' hides class member
+src/Engine/Src/UnCanvas.cpp: C4458: declaration of 'Style' hides class member
+src/Engine/Src/UnCanvas.cpp: C4458: declaration of 'X' hides class member
+src/Engine/Src/UnCanvas.cpp: C4458: declaration of 'Y' hides class member
+src/Engine/Src/UnCanvas.cpp: C4458: declaration of 'Z' hides class member
+src/Engine/Src/UnChan.cpp: C4456: declaration of 'Mark' hides previous local declaration
+src/Engine/Src/UnChan.cpp: C4457: declaration of 'Bunch' hides function parameter
+src/Engine/Src/UnChan.cpp: C4458: declaration of 'ActorClass' hides class member
+src/Engine/Src/UnChan.cpp: C4458: declaration of 'Index' hides class member
+src/Engine/Src/UnConn.cpp: C4456: declaration of 'StartPos' hides previous local declaration
+src/Engine/Src/UnConn.cpp: C4458: declaration of 'Index' hides class member
+src/Engine/Src/UnConn.cpp: C4458: declaration of 'Out' hides class member
+src/Engine/Src/UnConn.cpp: C4458: declaration of 'PktLoss' hides class member
+src/Engine/Src/UnDemoPenLev.cpp: C4458: declaration of 'URL' hides class member
+src/Engine/Src/UnDemoRec.cpp: C4189: 'Spectator': local variable is initialized but not referenced
+src/Engine/Src/UnDynBsp.cpp: C4456: declaration of 'Actor' hides previous local declaration
+src/Engine/Src/UnFPoly.cpp: C4458: declaration of 'Base' hides class member
+src/Engine/Src/UnFPoly.cpp: C4458: declaration of 'Normal' hides class member
+src/Engine/Src/UnGame.cpp: C4456: declaration of 'Error' hides previous local declaration
+src/Engine/Src/UnGame.cpp: C4457: declaration of 'Error' hides function parameter
+src/Engine/Src/UnGame.cpp: C4458: declaration of 'ConsoleClass' hides class member
+src/Engine/Src/UnGame.cpp: C4458: declaration of 'Name' hides class member
+src/Engine/Src/UnIn.cpp: C4458: declaration of 'Delta' hides class member
+src/Engine/Src/UnIn.cpp: C4458: declaration of 'Name' hides class member
+src/Engine/Src/UnLevAct.cpp: C4189: 'EndTime': local variable is initialized but not referenced
+src/Engine/Src/UnLevAct.cpp: C4189: 'StartTime': local variable is initialized but not referenced
+src/Engine/Src/UnLevAct.cpp: C4456: declaration of 'iActor' hides previous local declaration
+src/Engine/Src/UnLevAct.cpp: C4457: declaration of 'Hit' hides function parameter
+src/Engine/Src/UnLevAct.cpp: C4458: declaration of 'Class' hides class member
+src/Engine/Src/UnLevAct.cpp: C4458: declaration of 'URL' hides class member
+src/Engine/Src/UnLevTic.cpp: C4458: declaration of 'Group' hides class member
+src/Engine/Src/UnLevTic.cpp: C4458: declaration of 'bSimulatedPawn' hides class member
+src/Engine/Src/UnLevel.cpp: C4456: declaration of 'Viewport' hides previous local declaration
+src/Engine/Src/UnLevel.cpp: C4458: declaration of 'URL' hides class member
+src/Engine/Src/UnModel.cpp: C4458: declaration of 'Index' hides class member
+src/Engine/Src/UnModel.cpp: C4458: declaration of 'Points' hides class member
+src/Engine/Src/UnNetDrv.cpp: C4456: declaration of 'i' hides previous local declaration
+src/Engine/Src/UnNetDrv.cpp: C4458: declaration of 'Class' hides class member
+src/Engine/Src/UnNetDrv.cpp: C4458: declaration of 'Index' hides class member
+src/Engine/Src/UnPawn.cpp: C4456: declaration of 'i' hides previous local declaration
+src/Engine/Src/UnPhysic.cpp: C4456: declaration of 'DesiredDir' hides previous local declaration
+src/Engine/Src/UnPhysic.cpp: C4458: declaration of 'OldLocation' hides class member
+src/Engine/Src/UnScript.cpp: C4189: 'HitLocation': local variable is initialized but not referenced
+src/Engine/Src/UnScript.cpp: C4456: declaration of 'Surf' hides previous local declaration
+src/Engine/Src/UnScript.cpp: C4456: declaration of 'SurfBase' hides previous local declaration
+src/Engine/Src/UnScript.cpp: C4456: declaration of 'SurfNormal' hides previous local declaration
+src/Engine/Src/UnScript.cpp: C4456: declaration of 'X' hides previous local declaration
+src/Engine/Src/UnScript.cpp: C4458: declaration of 'Base' hides class member
+src/Engine/Src/UnScript.cpp: C4458: declaration of 'Group' hides class member
+src/Engine/Src/UnScript.cpp: C4458: declaration of 'Index' hides class member
+src/Engine/Src/UnScript.cpp: C4458: declaration of 'Location' hides class member
+src/Engine/Src/UnScript.cpp: C4458: declaration of 'Rotation' hides class member
+src/Engine/Src/UnScript.cpp: C4458: declaration of 'Tag' hides class member
+src/Engine/Src/UnScript.cpp: C4458: declaration of 'Target' hides class member
+src/Engine/Src/UnTex.cpp: C4456: declaration of 'C' hides previous local declaration
+src/Engine/Src/UnTrace.cpp: C4456: declaration of 'TempRadiusSquared' hides previous local declaration
+src/Engine/Src/UnTrace.cpp: C4458: declaration of 'Hit' hides class member
+src/Engine/Src/UnURL.cpp: C4456: declaration of 's' hides previous local declaration
+src/Fire/Src/UnFractal.cpp: C4456: declaration of 'S' hides previous local declaration
+src/Fire/Src/UnFractal.cpp: C4458: declaration of 'UMask' hides class member
+src/IpDrv/Src/InternetLink.cpp: C4189: 'ValidationLen': local variable is initialized but not referenced
+src/IpDrv/Src/InternetLink.cpp: C4456: declaration of 'Result' hides previous local declaration
+src/IpDrv/Src/InternetLink.cpp: C4457: declaration of 'Result' hides function parameter
+src/IpDrv/Src/InternetLink.cpp: C4458: declaration of 'Port' hides class member
+src/IpDrv/Src/MasterServerCommandlet.cpp: C4458: declaration of 'Index' hides class member
+src/IpDrv/Src/TcpLink.cpp: C4458: declaration of 'Index' hides class member
+src/Miles/Src/MilesPrivate.h: C4458: declaration of 'Viewport' hides class member
+src/Miles/Src/UnMiles.cpp: C4458: declaration of 'Index' hides class member
+src/Miles/Src/UnMiles.cpp: C4458: declaration of 'Name' hides class member
+src/Miles/Src/UnMiles.cpp: C4458: declaration of 'RoomType' hides class member
+src/Miles/Src/UnMiles.cpp: C4805: '|=': unsafe mix of type 'BYTE' and type 'bool' in operation
+src/Render/Src/UnLight.cpp: C4189: 'Diffuse': local variable is initialized but not referenced
+src/Render/Src/UnLight.cpp: C4189: 'RadiusMult': local variable is initialized but not referenced
+src/Render/Src/UnLight.cpp: C4456: declaration of 'i' hides previous local declaration
+src/Render/Src/UnLight.cpp: C4458: declaration of 'Actor' hides class member
+src/Render/Src/UnLight.cpp: C4458: declaration of 'Diffuse' hides class member
+src/Render/Src/UnLight.cpp: C4458: declaration of 'Mark' hides class member
+src/Render/Src/UnLight.cpp: C4458: declaration of 'Radius' hides class member
+src/Render/Src/UnMeshRn.cpp: C4458: declaration of 'Index' hides class member
+src/Render/Src/UnMeshRn.cpp: C4458: declaration of 'LeafLights' hides class member
+src/Render/Src/UnMeshRn.cpp: C4701: potentially uninitialized local variable 'BestItem' used
+src/Render/Src/UnMeshRnLOD.h: C4458: declaration of 'LeafLights' hides class member
+src/Render/Src/UnRender.cpp: C4456: declaration of 'LocalPts' hides previous local declaration
+src/Render/Src/UnRender.cpp: C4456: declaration of 'Model' hides previous local declaration
+src/Render/Src/UnRender.cpp: C4456: declaration of 'RZ' hides previous local declaration
+src/Render/Src/UnRender.cpp: C4456: declaration of 'Surf' hides previous local declaration
+src/Render/Src/UnRender.cpp: C4456: declaration of 'Texture' hides previous local declaration
+src/Render/Src/UnRender.cpp: C4456: declaration of 'Warp' hides previous local declaration
+src/Render/Src/UnRender.cpp: C4456: declaration of 'i' hides previous local declaration
+src/Render/Src/UnRender.cpp: C4456: declaration of 'iZone' hides previous local declaration
+src/Render/Src/UnRender.cpp: C4458: declaration of 'DynMark' hides class member
+src/Render/Src/UnRender.cpp: C4458: declaration of 'Index' hides class member
+src/Render/Src/UnRender.cpp: C4458: declaration of 'MemMark' hides class member
+src/Render/Src/UnRender.cpp: C4458: declaration of 'SceneMark' hides class member
+src/Render/Src/UnRender.cpp: C4458: declaration of 'StateFrame' hides class member
+src/Render/Src/UnRender.cpp: C4459: declaration of 'Dot' hides global declaration
+src/Render/Src/UnSpan.cpp: C4458: declaration of 'Mem' hides class member
+src/Render/Src/UnSprite.cpp: C4456: declaration of 'Node' hides previous local declaration

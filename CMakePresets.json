@@ -1,0 +1,44 @@
+{
+	"version": 6,
+	"configurePresets": [
+		{
+			"name": "x64-gcc",
+			"displayName": "64-bit Linux, GCC",
+			"generator": "Ninja",
+			"binaryDir": "${sourceDir}/build/x64-gcc",
+			"cacheVariables": { "CMAKE_BUILD_TYPE": "RelWithDebInfo", "CMAKE_C_COMPILER": "gcc", "CMAKE_CXX_COMPILER": "g++" },
+			"condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" }
+		},
+		{
+			"name": "x64-clang",
+			"displayName": "64-bit Linux, Clang",
+			"generator": "Ninja",
+			"binaryDir": "${sourceDir}/build/x64-clang",
+			"cacheVariables": { "CMAKE_BUILD_TYPE": "RelWithDebInfo", "CMAKE_C_COMPILER": "clang", "CMAKE_CXX_COMPILER": "clang++" },
+			"condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" }
+		},
+		{
+			"name": "x64-msvc-wine",
+			"displayName": "64-bit Windows, MSVC under Wine (Linux host)",
+			"generator": "Ninja",
+			"binaryDir": "${sourceDir}/build/x64-msvc",
+			"toolchainFile": "${sourceDir}/cmake/msvc-wine.cmake",
+			"cacheVariables": { "CMAKE_BUILD_TYPE": "Release" },
+			"condition": { "type": "notEquals", "lhs": "${hostSystemName}", "rhs": "Windows" }
+		},
+		{
+			"name": "x64-msvc",
+			"displayName": "64-bit Windows, MSVC (Windows host, from an x64 developer prompt)",
+			"generator": "Ninja",
+			"binaryDir": "${sourceDir}/build/x64-msvc",
+			"cacheVariables": { "CMAKE_BUILD_TYPE": "Release" },
+			"condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows" }
+		}
+	],
+	"buildPresets": [
+		{ "name": "x64-gcc", "configurePreset": "x64-gcc" },
+		{ "name": "x64-clang", "configurePreset": "x64-clang" },
+		{ "name": "x64-msvc-wine", "configurePreset": "x64-msvc-wine" },
+		{ "name": "x64-msvc", "configurePreset": "x64-msvc" }
+	]
+}

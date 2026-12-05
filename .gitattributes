@@ -1,0 +1,25 @@
+# Let Git detect text files and store them with LF line endings.
+* text=auto
+
+# Shell scripts and extensionless tools must keep LF everywhere.
+*.sh text eol=lf
+tools/* text eol=lf
+cmake/msvc-wine/wrapper text eol=lf
+
+# Windows batch files need CRLF.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Binary files.
+*.ico binary
+*.png binary
+*.jpg binary
+*.bmp binary
+*.dds binary
+*.exe binary
+*.dll binary
+*.lib binary
+*.pdb binary
+*.iso binary
+*.zip binary
+*.7z binary

@@ -1,0 +1,31 @@
+# A session for any map, 60 seconds long: the same 10-second pattern of
+# running, turning, strafing, jumping, crouching, looking and firing, over
+# and over from the second second, each round ending about 75 degrees from
+# where it began so that the player does not stay in one corner. Input during
+# a cinematic or while the player is frozen does nothing, so on maps that
+# open with one the session covers the cinematic and then play. It touches
+# no menu, save or level-skip key. tools/replay_test makes one session of it
+# per map:
+#   tools/replay_test script explore_<Map> <Map> config/replays/explore.txt
+# Maps whose opening cinematic is long get three minutes (--frames 5400).
+rate 30
+seed 1
+frames 1800
+loop 60 * 300
+hold 0 60 W                 # run forward
+axis 60 75 MouseX 12        # turn right
+hold 75 120 W
+hold 90 120 D               # ... and strafe right
+tap 125 Space               # jump
+hold 135 170 S              # back up
+axis 170 185 MouseX -18     # turn left
+hold 190 200 LeftMouse      # fire
+hold 200 250 W
+tap 225 Space               # jump while running
+axis 240 245 MouseY 6       # look up
+hold 250 270 A              # strafe left
+hold 270 285 C              # crouch
+axis 280 285 MouseY -6      # look back down
+hold 285 295 RightMouse     # alternate fire
+axis 295 300 MouseX 120     # turn sharply, so each round heads somewhere new
+end

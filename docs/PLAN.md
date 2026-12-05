@@ -1,0 +1,562 @@
+# Defiant: Modernization Plan
+
+Agreed 2026-11-28. It replaces the decompilation plan of 2026-11-20, which is complete: every function of every in-scope binary matched the original, and that byte-accurate decompilation is kept in a separate repository.
+
+This plan covers what comes next: moving the source to modern toolchains, 64-bit Windows and Linux, and a Vulkan renderer. Each decision has a number (M1–M72), listed in [§13](#13-decision-log). To change a decision, edit this file in a PR.
+
+Comments in `tools/` and `config/` that cite `PLAN.md §n` or `Qn` refer to the decompilation plan. That plan is in the git history before this file replaced it, and in the matching repository. Phase 2 removes or updates those comments, along with most of the tools they appear in.
+
+---
+
+## 1. Goal
+
+**A faithful-plus port of *Star Trek: Deep Space Nine – The Fallen*** (M2), built natively for modern platforms from the decompiled source.
+
+- **Faithful by default.** With default settings the game looks and plays as the original did. Assets and gameplay stay as they are.
+- **Plus the modern conveniences players expect:**
+  - any resolution, and widescreen;
+  - high and uncapped frame rates;
+  - a Vulkan renderer;
+  - modern input and gamepads;
+  - bug fixes.
+- **Visual upgrades are opt-in only** (texture packs, new effects, renderer pipeline work). They never change the default look, and none are planned before 1.0.
+- **Replacing the engine is out of scope.**
+
+**This repository now goes its own way (M1).** Nothing here has to stay byte-accurate. The matching decompilation lives in its own repository and is the reference for questions like "what did the original do at `0x…`?".
+
+## 2. Scope
+
+### Platforms (M3)
+
+| Target | Status |
+|---|---|
+| Windows x86-64 | First-class: built in CI, gated by the tests in [§9](#9-testing) |
+| Linux x86-64 | First-class: built in CI, gated by the tests in [§9](#9-testing) |
+| Windows x86 (32-bit) | Transitional only: the vehicle for phases 3–4, dropped in phase 7 (M71) |
+| macOS, aarch64 | Not targeted; nothing is designed to rule them out |
+
+### What ships
+
+One statically linked executable (M10) per platform:
+- `System/DS9.exe` on Windows;
+- `System/DS9` on Linux.
+
+The player supplies the game data from their own retail disc ([§7](#7-install-model)).
+
+### Out of scope
+
+- UnrealEd, UCC and any UnrealScript recompilation. **The retail `.u` packages and maps load unchanged** (M12).
+- Networking. The Fallen is single-player, so **IpDrv is dropped** (M27).
+- The Glide, MeTaL, D3D7, OpenGL and software render devices. **Vulkan is the only renderer** once it passes the screenshot tests (M13); after 1.0, Windows gains a Direct3D 12 device that draws the same (M77).
+- Binary distribution, at first. **The project stayed source-only** through 1.0 (M5); since then CI packages builds and publishes tagged releases (M72).
+
+## 3. Where we start
+
+### The codebase
+
+- **Every in-scope module is fully decompiled and matched:**
+  - Core, Engine (with The Collective's `CTVE_*` game code and `C3DEngine.cpp`) and Render;
+  - the C3D library;
+  - Window and WinDrv;
+  - D3DDrv, OpenGLDrv and SoftDrv;
+  - Miles, IpDrv and Fire;
+  - the `DS9.exe` launcher.
+- **The release build (`ninja release`) links all of it from our source** with VC6 SP3 under Wine.
+- **The source is Unreal Engine 1 build 338**, an **8-bit (ANSI) build** (`TCHAR` is `char`). It is compiled with `/Zp4 /vd0 /GX`.
+
+### What stands in the way
+
+Surveyed 2026-11-28:
+
+| Obstacle | Extent |
+|---|---|
+| **x86 assembly with no C fallback** | <ul><li>SoftDrv: about 109 inline blocks.</li><li>Render: 8 blocks (both transform paths, plus the 3DNow!/MMX lighting).</li><li>Fire: 6 blocks, plus three `.asm` files of **self-modifying code in `.data`** that cannot work on x64 or with no-execute protection.</li><li>`C3DEngine.cpp`: 46 x87 one-liners.</li><li>Core and Engine already have C fallbacks (`UnFile.h`, `UnGnuG.h`, `#else` branches).</li></ul> |
+| **Match-only scaffolding** | 472 `#line` directives, 49 `EMPTY_STATEMENTS`, about 42 calibration declarations and unused locals, `URenderDevice` vtable pads, 3,277 `// FUNCTION:` annotations |
+| **32-bit assumptions** | <ul><li>There is no pointer-sized integer type.</li><li>`DWORD`, `SIZE_T` and `BITFIELD` are `unsigned long`, which is 8 bytes on LP64.</li><li>Script bytecode holds raw 4-byte pointers (`UnClass.cpp` `XFER`, `UnScript.h`).</li><li>Native class layouts are checked against script-computed offsets.</li><li>`FMallocWindows` finds memory pools from address bits.</li><li>Some `INT` fields hold pointers (`EngineClasses.h` tags, `IpDrvClasses.h` `Socket`).</li></ul> |
+| **Windows-only modules** | <ul><li>Window.dll: the Win32 UI framework.</li><li>WinDrv: DirectDraw modes, DIB blits, Win32 input.</li><li>The launcher: registry, `MCIWnd` intro movie.</li><li>D3DDrv; OpenGLDrv's `wgl` code; IpDrv's Winsock code.</li><li>Core's `UnVcWin32.cpp` has no Unix counterpart, though Epic's `UnGnuG.h`/`UnUnix.h` headers are in the tree.</li></ul> |
+| **Binary-only dependencies** | <ul><li>`mss32.dll`: 62 `AIL_*` imports, and Miles.dll reads a field inside a Miles handle.</li><li>The S3TC compressor object in Engine.</li><li>The DirectX 7 SDK.</li></ul> |
+| **VC6 behavior the code relies on** | <ul><li>`guard`/`unguard`'s `catch(...)` also catches hardware faults.</li><li>Timing comes from `rdtsc`, calibrated once at startup.</li><li>x87 at 24-bit precision (`_controlfp(_PC_24)`).</li><li>CPU dispatch through `GIsMMX`, `GIs3DNow` and `GIsPentiumPro`.</li></ul> |
+| **Build** | VC6 under Wine is the only build path. There is no CMake, GCC or Clang build. |
+
+### The retail disc
+
+Surveyed 2026-11-28. The disc is an ISO 9660 image with Joliet names, 658 MB.
+
+- **`Maps/`, `Textures/` and `Sounds/` are plain files** on the disc: 74 maps, 41 texture packages and 41 sound packages.
+- **Everything else is in InstallShield 6 cabinets** (`data1.hdr`, `data1.cab`, `data2.cab`):
+  - `system/` (the `.u` packages, `.int` files and the default inis), `mp3/`, `help/`, `int/` and `movies/`;
+  - the Windows binaries;
+  - the installer's own files.
+- **Disc v1.0 is the version the decompilation was built against.** Its native binaries are byte-identical to the installed ones we matched; the only exception is the no-CD-patched `DS9.exe`.
+- **The intro, `movies/intro.avi`, exists only on the disc.** It is Cinepak 640×480 video with 16-bit 44.1 kHz stereo PCM audio.
+
+## 4. Architecture
+
+### Build and toolchain
+
+- **CMake with presets and the Ninja generator** (M8) replaces `configure.py`.
+- **Compilers** (M9):
+  - **Windows:** MSVC 2022 or newer.
+  - **Linux:** GCC 13+ and Clang 17+, with the flags that keep what the code assumes of MSVC (M61).
+  - CI builds every one of them, with the newest releases (M73).
+- **Local Windows builds on a Linux host use msvc-wine** (M21), which installs the real MSVC under Wine. It goes into `~/.cache/defiant/` and is never committed.
+  - `config/toolchain/msvc.toml` pins MSVC 14.52 (Visual Studio 2026 18.12) and Windows SDK 10.0.26100, the versions GitHub's `windows-2025` runners have (M73).
+  - The Windows SDK has the DirectDraw and Direct3D 7 headers and libraries, and MSVC has its own MASM, so neither the DirectX 7 SDK nor JWasm is needed once VC6 goes (M45).
+- **The language floor is C++20** (M9).
+
+### Code style (M9)
+
+- **Keep Epic's UE1 idioms:** tabs, `TArray`, `FString`, `UObject`, `appXxx`.
+- **Modernize locally where it fixes a bug or a portability problem.** There is no wholesale move to the STL.
+- **Remove the match-only scaffolding** in phase 2 (M7): `#line`, `EMPTY_STATEMENTS`, calibration declarations, vtable pads, address annotations.
+- **`/Zp4` and `/vd0` are Epic's own flags, not match-only (M44).** Epic's UT 432 projects use both.
+  - `/vd0` changes nothing here: no class has a virtual base. It goes with VC6 in phase 3.
+  - `/Zp4` was load-bearing. It put 8-byte members (`QWORD`, `DOUBLE`, `FTime`) on 4-byte boundaries, as script laid out objects (`UStruct::Link` rounded sizes to 4, and no script type needed more). Phase 5 replaced it on both architectures: script now lays out each property at its C++ alignment, and the engine checks the two layouts against each other at start-up (M57).
+
+### One executable (M10)
+
+- **Every module is a static library linked into one executable.** That includes Core, Engine, Render, C3D, Fire, the audio subsystem, the platform client and the render devices.
+- **A registration table** replaces the lookups by export name (`GetProcAddress` for native functions and classes). `IMPLEMENT_CLASS` and `IMPLEMENT_FUNCTION` add each native class and function to it at start-up, under the name its DLL exported it by (M48).
+- **Native classes still register package by package,** as the DLLs did: Core's and Engine's at start-up (the original executable imported them, and Window.dll, which went with M11), each other package's when it is first bound.
+- **Render devices are picked at run time** from those compiled in, by the ini's `GameRenderDevice`.
+
+### Platform layer (M11)
+
+- **SDL3** (zlib license) handles the window, input (including gamepads), display modes and timing.
+- **A new SDL client and viewport driver replaces WinDrv.** It keeps WinDrv's package and class names (`WinDrv.WindowsClient`, `WinDrv.WindowsViewport`): the retail inis name it and keep its settings under them, and UMenu.u sets its options by name (M53).
+- **A small portable `main` replaces the launcher.**
+- **Window.dll is dropped entirely**, together with the log window and the Win32 preferences dialogs:
+  - logs go to a file and stdout;
+  - settings live in the ini and on the command line.
+- **Core's platform code is portable** (`UnPlatform.cpp`, on SDL and the standard library), apart from a small file per platform for what neither offers (`UnWindows.cpp`, and `UnUnix.cpp` since phase 6: the program's path, the computer's and user's names, the OS version). `UnGnuG.h` is the GCC and Clang counterpart of `UnVcWin32.h`. Timing moves off `rdtsc` to a monotonic clock.
+
+### Rendering (M4, M13, M23)
+
+- **VulkanDrv** is a new `URenderDevice`, written in the pattern of the D3D7 and OpenGL drivers.
+  - **Requires Vulkan 1.3**, using dynamic rendering and synchronization2.
+  - Uses **volk** and **VMA** (both MIT).
+  - Shaders are **GLSL, compiled to SPIR-V at build time** with glslang.
+  - **It draws what the D3D7 device drew** (M54): the same vertices, texture conversions and sizes, blending state machine and fog. The frame is rendered into an image of its own at the game's resolution, then scaled onto the window with the player's brightness; full screen is the desktop's mode.
+- **`Render.dll`'s scene traversal stays as it is** for 1.0, apart from targeted changes (FOV and widescreen, per-device hacks). Modernizing that pipeline is a separate decision after 1.0.
+- **NullDrv** covers headless runs.
+- **D3DDrv, OpenGLDrv and SoftDrv are deleted** once VulkanDrv passes the screenshot tests.
+- **D3D12Drv** (M77, after 1.0) is a second device on Windows: Direct3D 12 at feature level 11.0, HLSL compiled to DXBC at build time by the Windows SDK's fxc. What both devices draw, the D3D7 state machine, batching and texture conversion, is **HardwareDrv**'s `UHardwareRenderDevice`; each device adds only its API. It is the default on Windows; the options menu's video page switches between them.
+
+### Audio (M15, M40)
+
+- **The 62 `AIL_*` calls become a shim over miniaudio** (public domain / MIT-0). The Collective's Miles.dll logic is kept as it is at first and simplified later.
+- **miniaudio covers the whole audio path:**
+  - decoding (MP3 music, ADPCM, WAV);
+  - mixing and 3D;
+  - output through its own backends: WASAPI on Windows; PipeWire, PulseAudio or ALSA on Linux.
+- **SDL3 is not used for audio.**
+
+### Other binary-only code (M15)
+
+- **The S3TC object goes.** Vulkan samples BC/DXT formats natively. Where the game compresses at run time, use `stb_dxt` (public domain) or upload uncompressed.
+
+### Assembly (M14)
+
+- **Every remaining asm site is rewritten as plain portable C++**, without intrinsics at first. That covers:
+  - Render's transforms and lighting;
+  - Fire's procedural textures;
+  - the x87 code in `C3DEngine`;
+  - CPUID and `rdtsc`.
+- **The `GIs3DNow`, `GIsMMX` and `GIsPentiumPro` branches are removed.**
+- **SIMD comes back only where profiling shows a need.**
+
+### 64-bit and script compatibility (M12, M22)
+
+- **The retail `.u` packages must load unchanged.** That makes 64-bit a loader and runtime problem, not a content problem.
+- **Script bytecode keeps its 32-bit layout.**
+  - Where the original stored a raw `UObject*`, `UProperty*` or `UStruct*` inline, it now stores a **32-bit object index**, looked up in `GObjObjects` when the interpreter reads it.
+  - Code offsets and jump targets stay as they are.
+- **Native class layouts are computed for 8-byte pointers** (M57).
+  - Script lays out each property at its C++ size and alignment. The `int` placeholders through which script reserves room for C++ data (a vtable, a pointer, an `FTime`, a socket) are *script slots*: the C++ code registers each one's size and alignment, and script takes them from there.
+  - `tools/gen_classes` writes the `*Classes.h` headers to match, with pointer-sized types for the slots `config/<Module>/module.toml` names.
+  - `UClass::Link` checks every native class's size against script's at load, and every property's offset for the classes `gen_classes` writes; a mismatch is a fatal error.
+- **Core gains pointer-sized integer types** (`PTRINT`, `UPTRINT`, `SIZE_T`). `DWORD` and `BITFIELD` stay 32-bit everywhere.
+- **Original save games:** loading them is nice to have, not a requirement.
+
+### Error handling (M16)
+
+- **`guard`/`unguard` stay as macros**, so their call sites don't change, but compile to nothing in release builds.
+- **A platform crash handler does the reporting instead:**
+  - a minidump on Windows;
+  - a signal handler with a symbolized backtrace on Linux.
+- **`appErrorf` and `check()` remain fatal errors.**
+
+### Text (M17)
+
+- **`TCHAR` stays 8-bit.**
+- **Game text** (packages, `.int` files) is treated as Windows-1252.
+- **Strings are converted to UTF-8 only at OS boundaries:** file paths, the window title, the clipboard.
+
+### Third-party code (M5, M39)
+
+- **Only permissive licenses:** MIT, BSD, zlib, Apache-2.0, Boost, public domain.
+  - No GPL or LGPL; that rules out OpenAL Soft and FFmpeg.
+  - No code from projects without a clear license that allows it.
+- **Single-file and small libraries are vendored in `vendor/<name>/`**, each with its license file: miniaudio, volk, VMA, `stb_dxt` and libunshield.
+- **SDL3 and Vulkan-Headers come in through CMake `FetchContent`**, pinned to a tag and an archive hash.
+- **glslang is a build-time tool** from the system or the Vulkan SDK, with a pinned minimum version.
+- **No package managers** (vcpkg, Conan).
+
+## 5. Faithful-plus features for 1.0 (M24, M34)
+
+Every feature here sits on top of an unchanged default look.
+
+| Feature | Notes |
+|---|---|
+| **Any resolution, HiDPI, borderless fullscreen** | The fixed mode lists (`WinViewport.cpp`, the Voodoo caps in `Direct3D7.cpp`) go |
+| **Widescreen as Hor+** | The vertical FOV is held at what 4:3 gives, and the horizontal FOV widens. Today the FOV is horizontal (`UnCamera.cpp`), so widescreen crops |
+| **HUD and menu scaling** | Done natively through `UCanvas`; the HUD layout itself lives in script |
+| **Uncapped frame rate, vsync, frame limiter** | Only after checking gameplay and script for frame-rate-dependent logic |
+| **MSAA and anisotropic filtering** | With an option for the original texture filtering |
+| **Raw mouse input and SDL gamepads** | |
+| **Gamma and brightness** | Without touching the desktop's gamma ramp |
+
+**Where the options live for 1.0.**
+- The retail script menus can't gain new widgets, because the packages ship unchanged.
+- Options that existing native hooks already expose show up there. For example, the resolution list the menus read from the device.
+- Everything else lives in the ini and on the command line.
+
+## 6. Repository layout
+
+```
+CMakeLists.txt, CMakePresets.json
+src/<Module>/{Inc,Src}/    the engine and game source, still in Epic's layout
+src/Platform/              SDL client, Unix platform file, crash handler (new)
+src/HardwareDrv/           what the hardware render devices share (new, M77)
+src/VulkanDrv/             the Vulkan render device (new)
+src/D3D12Drv/              the Direct3D 12 render device, Windows only (new, M77)
+src/Install/               the ISO/cabinet installer and the manifest check (new)
+vendor/<name>/             vendored third-party code, with its license
+config/                    hash manifests, toolchain pins
+tools/                     Python tools: test harness, setup, generators
+docs/PLAN.md               this plan
+```
+
+Phase 2 removes:
+- the matching build's config: the address maps in `config/<Module>/` (`module.toml`'s ranges, section groups and header fields, and `symbols.txt`);
+- `progress/`.
+
+Phase 3 removes the VC6 build: `module.toml`'s compiler and linker settings and the `.def` export tables give way to the CMake files in `src/<Module>/`. What stays is `module.toml`'s names of the original binaries, which `tools/gen_classes` reads. Phase 4 removes S3TC's addresses from Engine's `module.toml`, and the Ghidra settings.
+
+## 7. Install model (M28–M33, M41, M42)
+
+### What the player gets
+
+`cmake --install` produces a folder:
+
+```
+DS9TheFallen/
+  System/DS9[.exe]
+  README          (drop your retail ISO here)
+```
+
+Nothing else ships. There are no DLLs, because the build is static.
+
+### Installing the data
+
+- **At startup, if the data is missing, the executable installs it.**
+  - It looks for a `*.iso` in the folder's root.
+  - `-install=<path>` names an image or directory stored elsewhere.
+- **Accepted sources:** a `.iso`, **or a directory**, which can be a mounted disc or a copy of the CD's files. Both go through the same code path. `.bin/.cue`, `.mdf` and `.nrg` are not accepted.
+- **Extraction uses built-in readers only, with no external tools** (`src/Install/`).
+  - The plain directories are read out of the image with our own ISO 9660/Joliet reader.
+  - Everything else comes out of the cabinets through vendored **libunshield** (MIT), with zlib's inflate (zlib license) and our own MD5 in place of the RSA code unshield ships. It reads the cabinets straight from the image through its I/O callbacks. A file's install directory is its InstallShield file group (`system`, `mp3`).
+- **An SDL progress window** shows the install. Closing it stops the install. `System/Install.log` keeps what the install did.
+- **The engine's allocator starts before the installer,** in the launcher, rather than in `appInit`, because the installer runs before `appInit` and uses the standard library, whose `new` is the engine's. That allocator takes one thread at a time, so the window's thread never allocates while the installer's thread runs.
+- **Only data is extracted:**
+  - `Maps/`, `Textures/`, `Sounds/`, `mp3/`, `help/`, `int/`, `movies/`;
+  - `System/*.u`, `*.int`, `Default.ini`, `DefUser.ini`.
+- **Every Windows binary and installer file is skipped:**
+  - `*.dll` and `*.exe`, including UCC, Editor, GlideDrv and MeTaLDrv;
+  - `Mss32`, `MSVCRT`, `redist/`, the DirectX 7 setup;
+  - InstallShield's `_Engine_*` and `_Support_*` groups.
+- **The ISO is never deleted.** It belongs to the player.
+
+### Verification instead of a CD check (M30)
+
+- **A committed per-file SHA-1 manifest** lists every file we extract from disc v1.0: `config/disc-v1.0.sha1`, which the build puts into the executable. Hash lists are allowed under Hard Rule 1.
+  - It is also the list of what is extracted: a file it doesn't name stays on the disc.
+  - `tools/make_test_copy` checks the test copy's `Maps/`, `Textures/` and `Sounds/` against it.
+- **Every extracted file is checked against it** as it is written, beside its place, and goes into its place only if it matches. Any mismatch stops the install.
+- **The data counts as installed** when `System/Installed.sha1` names the manifest. The installer writes it last: the manifest's name, then each file as written with its hash, which `sha1sum -c` can check again. Test copies made with `--overlay` get it from `tools/make_test_copy`. Without it, the game installs before it starts, or tells the player how.
+- **Known whole-ISO hashes would only be a fast path** that skips per-file hashing, never a requirement, because two rips of one disc can differ. There is none yet: hashing each file costs no more than hashing the image.
+- **The runtime CD check goes**, along with the `GCdPath` fallback search (`UnEngineWin.h`, `UnMisc.cpp`, `UnPawn.cpp`).
+- **Only disc v1.0 is supported for now.** Other pressings or locales get added as further manifests if they turn up.
+
+### Files at run time
+
+- **Portable layout (M32):** the ini, user ini, saves and logs stay inside the install folder, as in the original. `-userdir=<path>` moves them elsewhere.
+- **File-name case (M41):**
+  - The installer writes files in the disc's own case.
+  - Lookups on Linux are case-insensitive, through a cached directory scan, because scripts and inis name files in any case.
+  - Files the game writes use the case the game asks for.
+
+### The intro movie (M33)
+
+- **Our own Cinepak decoder** replaces `MCIWnd`. It is small and written from the public format description (`src/Platform/Src/Cinepak.cpp`). It needs nothing from the engine, and it decodes every frame of the disc's intro exactly as FFmpeg does; FFmpeg was used only to check it, never as a source.
+- **Playback** goes through SDL's 2D renderer on Vulkan (its software renderer if Vulkan fails), letterboxed and skippable, with the PCM audio through miniaudio, whose position is the movie's clock (`Movie.cpp`).
+  - It fills the screen when the game starts full screen; otherwise it has a window of the movie's size.
+  - It plays to its end, where the original showed it for a fixed 12 seconds, and a key or a mouse button ends it.
+  - Test runs (`UnHarness.h`) skip it.
+
+## 8. Phases (M20)
+
+**Each phase ends with a playable game** that passes the gates in [§9](#9-testing) and changes one major thing at a time.
+
+### Phase 1: test harness
+
+The goal is the safety net, built while the code is still identical to retail.
+
+- **Test instrumentation in the VC6 build:**
+  - camera placement for screenshots;
+  - input recording and replay;
+  - an actor-state dump each frame;
+  - a fixed random seed.
+- **Screenshot tests:** fixed camera positions on every map, captured with D3D7 under Wine in the test copy.
+- **Replay tests:** recorded input sessions, replayed with the actor-state log compared against the reference.
+- **References come from this phase's build.** Its code is retail's, so it stands in for retail.
+  - They are kept in `~/.cache/defiant/` and **never committed** (M37).
+- **`tools/check` stops gating on match scores, annotations and the progress log** (M1).
+
+**Exit:** every map has screenshot references, and a set of replays covers the main gameplay systems (movement, combat, dialog, cinematics, physics modes).
+
+### Phase 2: cleanup (M7)
+
+**Removed:**
+- the matching tooling: `delink`, `place`, `fixheader`, `survey`, `score`, `fdiff`, `equiv`, `check_annotations`, `check_image`, `check_data`, `compare_image`, `progress`, `fix_lines`, `suggest_names`, and objdiff;
+- the matching config;
+- `progress/`;
+- every `// FUNCTION:`, `// GLOBAL:`, `// VTABLE:` and `// DISCARDED:` annotation;
+- `#line`, `EMPTY_STATEMENTS`, calibration declarations, and the vtable pads.
+
+**Kept until later phases:**
+- **The Ghidra delink path, narrowed to Engine's S3TC object.** The VC6 release build still links that object until phase 4 removes S3TC.
+- **JWasm,** which Fire's assembly still needs.
+- **The DirectX 7 SDK** setup.
+- **Three calibration sites that change floating-point results:** the `EMPTY_STATEMENTS` in `ACTVE_PlayerPawn::physWalking` and `physFalling`, and the `BRef` reference in `C3DTRMATRIX::operator*`. Without them the player's and attached actors' positions move in the last bit, which the exact replay comparison fails. Phase 3 removes them, once the replays compare within tolerances.
+
+**Exit:** the VC6 release build is the only build, and the phase 1 gates pass.
+
+### Phase 3: modern toolchain, 32-bit Windows
+
+- **CMake and current MSVC replace VC6.** Built locally with msvc-wine and run under Wine.
+- **The modules become static libraries linked into one executable,** with the registration table (M48), and the one native class of Editor.dll that maps need (M49).
+- **Everything else stays:** D3D7, WinDrv, Window.dll, the assembly (32-bit MSVC still accepts inline asm), Miles and S3TC. The compiler is the only change.
+- **Replay tests switch from exact to tolerance-based comparison** at this point, because the new compiler rounds differently (M38).
+- **The 32-bit builds keep x87 floating point** (`/arch:IA32`) until phase 5's x64, which brings SSE2 (M50).
+- **The DirectX 7 SDK setup and JWasm go with VC6** (M45).
+- **The warning gate starts:** a committed baseline of the build's warnings, which may only shrink (M46).
+- **CI builds without game files** (M47).
+- **The last three calibration sites go** (see phase 2), under the tolerance-based comparison.
+- **The replay references are re-recorded with the phase 3 build** once its divergences from the phase 1 references have been reviewed (M51).
+- **`/vd0` is dropped** with VC6. `/Zp4` stays (M44).
+
+**Exit:** the phase 1 gates pass, and the CI builds this target.
+
+### Phase 4: portability, still 32-bit Windows
+
+**Each item lands as its own series of PRs:**
+- all assembly rewritten in C++, with the CPU dispatch removed;
+- the SDL3 client replacing WinDrv, Window.dll and the launcher;
+- the Core platform layer on SDL and the standard library;
+- the miniaudio `AIL_*` shim replacing `mss32.dll`;
+- the S3TC object removed, which retires the last Ghidra dependency;
+- the ISO installer, the manifest check and the Cinepak player;
+- the CD check removed;
+- `guard`/`unguard` made into no-ops, with the crash handler in their place;
+- VulkanDrv and NullDrv.
+
+**Then D3DDrv, OpenGLDrv and SoftDrv are deleted,** once VulkanDrv passes the screenshot tests. (The DirectX 7 SDK and VC6 setup already went in phase 3.)
+
+**Resources:** build-time extraction from the game files ends. The application icon and anything similar becomes our own asset or is dropped.
+
+**Exit:** the phase 1 gates pass on Vulkan, the game installs from the ISO, and no binary-only code or Windows-only module remains except the Windows platform files.
+
+### Phase 5: Windows x64
+
+- pointer-sized types;
+- script bytecode with 32-bit object indices (M58);
+- native class layouts for 8-byte pointers, replacing `/Zp4`: the layouts script depends on are made explicit and checked, not left to a packing flag (M44, M57);
+- `FMallocWindows` rewritten without address-bit tricks (M59);
+- `INT` fields that hold pointers fixed;
+- the x64 build's own replay references, and its own picture of the two screenshot cameras where SSE2 changes what is drawn (M60).
+
+The 32-bit build followed every change, and kept passing its gates against phase 3's references until phase 7 dropped it (M71). `tools/check` built both, and ran the game's gates on x64 unless `--arch x86` said otherwise.
+
+**Exit:** the gates pass on Windows x64.
+
+### Phase 6: Linux x86-64
+
+- the Unix platform file;
+- the crash handler;
+- case-insensitive file lookup;
+- GCC and Clang warnings cleared.
+
+Also: standard C++ scoping and layouts that agree with MSVC's (M61), random numbers and sorting of our own (M62), the gates on the native executable (M63) and the warning baselines of both compilers (M64). `tools/check` on Linux builds with GCC, Clang and MSVC (x64 and x86, under Wine), and runs the game's gates on GCC's build unless `--build` names another.
+
+**Exit:** the gates pass on Linux x86-64 with GCC and Clang, and on Windows x64.
+
+### Phase 7: faithful-plus features
+
+- the [§5](#5-faithful-plus-features-for-10-m24-m34) feature list:
+  - the desktop's size full screen, HiDPI windows and any size in the menus (M65);
+  - Hor+ widescreen (M66);
+  - the menus in a 4:3 part of a wide frame; the HUD already scales (M67);
+  - the frame-rate audit, vsync on and a frame limiter (M68);
+  - multisampling and anisotropic filtering, off by default (M69);
+  - SDL gamepads, plugged in at any time, and the raw mouse (M70);
+  - gamma and brightness were already VulkanDrv's (phase 4, M54): the desktop's ramp is never touched;
+- then **the 32-bit build is dropped** (M71).
+
+The new settings live in the ini (§5); the player's `README.txt` lists them.
+
+**Exit:** 1.0.
+
+## 9. Testing
+
+### The gates (M18)
+
+| Gate | What it checks | Reference |
+|---|---|---|
+| **Smoke test** | Every map loads and runs for a fixed time, with no crash, dialog, `Critical` line or error the original doesn't log | Baseline log from the retail binaries |
+| **Screenshot comparison** | Fixed camera positions on every map, compared within a tolerance | Phase 1 build, D3D7 under Wine |
+| **Replay** | Recorded input sessions, comparing the actor-state log | Phase 3 build (M51); the phase 1 references are kept beside them |
+
+**Replay tolerances (M38):**
+- **Through phase 2,** the comparison is exact.
+- **From phase 3:**
+  - positions and rotations are compared to an epsilon;
+  - discrete state (health, inventory, script state, events) is compared exactly;
+  - the report names the first frame and actor that diverge.
+
+### Where tests run
+
+- **The retail reference copy** stays at `~/.cache/defiant/game/` (`tools/make_test_copy`), with its own Wine prefix.
+- **The modern build's test install** lives at `~/.cache/defiant/game-modern/` (M35). **Our own ISO installer builds it** from your local ISO, so the installer gets exercised on every run.
+- **Every test reference stays local.** Screenshots and state logs are derived from game data (Hard Rule 1).
+
+### CI (M19)
+
+- **GitHub Actions build every first-class target** without any game files, with the newest compiler releases (M73): MSVC 14.52 on `windows-2025`, GCC 16.2 and Clang 23 on `ubuntu-26.04`.
+- **Runs start only for pushed `v` tags and by hand** (M76), not for pull requests or branch pushes; `tools/check` builds every target before a PR. A newer run by hand on the same branch cancels the one before it.
+- **Every run packages what a player gets** (M72): the Windows (MSVC) and Linux (GCC) folders `cmake --install` lays out, with the third-party licenses, and their debug symbols apart, as the run's artifacts. **A pushed `v` tag publishes them** as that tag's GitHub release.
+- **The gates run locally** through `tools/check`, because they need the game data.
+
+## 10. Workflow (M19)
+
+- **Agents work in batches,** one coherent change per branch and per PR.
+- **Every PR is reviewed by the owner.** Nothing auto-merges, since there's no longer a match score to merge on.
+- **Every PR runs `tools/check`** first.
+- **[`AGENTS.md`](../AGENTS.md) holds the working rules,** including the Hard Rules (M36).
+
+## 11. Risks
+
+| Risk | Mitigation |
+|---|---|
+| Moving bytecode to object indices misses a pointer site, and script crashes or silently misbehaves | Replay tests over the main systems. `XFER` and every `Stack.ReadObject`-style read go through one index reader (M58) |
+| Native and script layouts disagree on 64-bit | `UClass::Link` checks every native class's size, and the offsets of the classes `gen_classes` writes, at every start (M57) |
+| The switch from x87 to SSE changes gameplay (C3D notes say the order of terms decides rounding) | Replay tolerances, plus the first-divergence report. Where gameplay depends on the result, fix it deliberately and record the choice |
+| Frame-rate-dependent logic breaks at high frame rates | Audited in phase 7 (M68): the world never ticks more than 200 times a second, above which the game's own clamp runs it fast. Vsync is on by default, as the original's was |
+| Fire's self-modifying asm has subtle effects a C rewrite misses | Screenshot comparisons on maps with fire and water textures, plus a dedicated texture-dump test of the procedural textures |
+| The screenshot reference (D3D7 under Wine) isn't stable from run to run | Fixed seeds and times, the virtual desktop, and a tolerance per comparison. Any flaky camera gets re-recorded |
+| The miniaudio shim differs audibly (reverb, filters, 3D providers) | Shim the calls the game actually makes; check by ear at each phase exit |
+| Another pressing of the disc differs from v1.0 | Add a manifest per version once one is confirmed; until then such discs are refused with a clear message |
+| msvc-wine or the Vulkan stack is fragile under the Linux developer setup | CI builds with real MSVC on Windows runners; lavapipe is used only for headless runs |
+
+## 12. Open decisions after 1.0
+
+- **The settings UI:** expand the launcher, or write our own native settings overlay (M34).
+- **Render.dll's pipeline:** GPU-side visibility, batching, dynamic lighting (M4).
+- **SIMD** where profiling shows a need (M14).
+- **Opt-in visual upgrades** (M2).
+- **Packaging beyond the archives** (M5, M72): installers, Flatpak or AppImage, signing.
+- **More platforms** (macOS, aarch64) (M3).
+
+## 13. Decision log
+
+Decided in the planning session on 2026-11-28. The numbers follow that session's questions.
+
+| # | Decision |
+|---|---|
+| M1 | This repo diverges from the matching build. The byte-accurate decompilation is kept in its own repository |
+| M2 | Faithful-plus. Visual upgrades are opt-in only; engine replacement is out of scope |
+| M3 | Windows x86-64 and Linux x86-64 are first-class. 32-bit Windows is transitional |
+| M4 | VulkanDrv first, behind the existing `URenderDevice` interface. Changes to Render.dll's pipeline are a later, separate decision |
+| M5 | Source-only distribution. Permissive dependency licenses only; no GPL/LGPL and no code without a clear license |
+| M6 | This plan replaces the decompilation plan |
+| M7 | All matching scaffolding is removed, in a cleanup phase of its own |
+| M8 | CMake (presets, Ninja generator) |
+| M9 | MSVC 2022+, GCC 13+ and Clang 17+. C++20. Epic's UE1 idioms are kept, and there is no wholesale move to the STL |
+| M10 | One statically linked executable, with a generated registration table in place of lookups by export name |
+| M11 | SDL3 platform layer. An SDL client replaces WinDrv, a portable `main` replaces the launcher, and Window.dll is dropped |
+| M12 | Retail `.u` packages and maps load unchanged. No UnrealEd or UCC. Old saves are nice to have |
+| M13 | VulkanDrv only, plus NullDrv. D3D7, OpenGL and Soft are deleted after VulkanDrv passes. Headless runs use lavapipe |
+| M14 | All assembly becomes portable C++. CPU dispatch is removed. SIMD comes later, where profiling shows a need |
+| M15 | Miles: an `AIL_*` shim over miniaudio. S3TC: removed (`stb_dxt` or upload uncompressed) |
+| M16 | `guard`/`unguard` become no-ops. A platform crash handler (minidump or backtrace) does the reporting |
+| M17 | 8-bit `TCHAR`. Game text is Windows-1252, converted to UTF-8 at OS boundaries |
+| M18 | The gates: smoke test, screenshot comparison and replay tests |
+| M19 | Batches with one PR each, and owner review on every PR. CI builds without game files; the gates run locally |
+| M20 | Seven phases: harness, cleanup, modern toolchain (x86), portability (x86), Windows x64, Linux x64, features |
+| M21 | msvc-wine for local Windows builds |
+| M22 | 64-bit script bytecode stores 32-bit object indices |
+| M23 | Vulkan 1.3, volk and VMA, and GLSL compiled to SPIR-V at build time |
+| M24 | The 1.0 feature set in §5 |
+| M25 | Superseded by M28–M32: the install model is the ISO drop-in |
+| M26 | Superseded by M30: there is no CD check |
+| M27 | IpDrv is dropped. DemoRecDriver is kept |
+| M28 | The executable installs the data from an ISO in its folder (or from `-install=`), with built-in ISO and libunshield readers |
+| M29 | A `.iso` or a directory is accepted. No other image formats |
+| M30 | A per-file SHA-1 manifest for disc v1.0 is committed and enforced. ISO hashes are a fast path only. The CD check and `GCdPath` are removed |
+| M31 | Only data is extracted. The ISO is never deleted |
+| M32 | The portable layout: ini, saves and logs stay in the install folder. `-userdir=` overrides it |
+| M33 | Our own Cinepak decoder for the intro, through SDL, Vulkan and miniaudio |
+| M34 | New options live in the ini and on the command line, plus existing native hooks, for 1.0. A settings UI comes after 1.0 |
+| M35 | The modern test install is made by our own ISO installer. The Wine retail copy stays as the reference |
+| M36 | Hard Rules revised, in the old numbering: 1, 2 and 3 are kept (3 now covers vendored licenses), 5 is rewritten (no CD check, verified retail media), 6 is generalized to every toolchain and SDK, and 4 (progress publishing) is dropped. AGENTS.md renumbers them 1–5 |
+| M37 | Test references come from the phase 1 build and are cached locally, never committed |
+| M38 | Replays compare within tolerances from phase 3, with a first-divergence report |
+| M39 | Small libraries are vendored in `vendor/`. SDL3 and Vulkan-Headers come through pinned `FetchContent`; glslang from the system or SDK. No package managers |
+| M40 | miniaudio does all audio, through its own output backends |
+| M41 | Files are written in the disc's case, and Linux lookups are case-insensitive |
+| M42 | `cmake --install` produces `DS9TheFallen/System/DS9[.exe]` and a README |
+| M43 | This PR replaces PLAN.md, rewrites AGENTS.md and updates README.md |
+| M44 | (2026-11-29) `/Zp4` and `/vd0` are not match-only. `/vd0` goes with VC6 in phase 3; `/Zp4` stays for 32-bit builds, and phase 5's 64-bit layouts replace it |
+| M45 | (2026-11-29) Phase 3's MSVC builds D3DDrv and the launcher against the Windows SDK's own DirectDraw and Direct3D 7 headers, and assembles Fire's routines with its own `ml.exe`. The DirectX 7 SDK setup and JWasm go with VC6 in phase 3, not phase 4 |
+| M46 | (2026-11-29) "No new compiler warnings" is a committed baseline per build (`config/warnings/`), checked by `tools/check` on a build from scratch. Warnings come off it as they are fixed; nothing new goes on |
+| M47 | (2026-11-29) CI builds with `DEFIANT_GAME_FILES=OFF`: no resources from the game files, and a stand-in for S3TC that stops the game if called. Miles's import library for `mss32.dll` comes from our own objects, so it needs no game files |
+| M48 | (2026-11-29) The registration table of M10 is filled by `IMPLEMENT_CLASS` and `IMPLEMENT_FUNCTION` at start-up, not written by a generator. Those macros already name every native, including the ones the generated headers list, so none can be left out |
+| M49 | (2026-11-29) Maps keep the brush builders their brushes were made with, and their base class `BrushBuilder` is native to Editor.dll. A small Editor module (`src/Editor/`) declares it from the package, through `tools/gen_classes`, and keeps what its natives are given. It also declares the native class `TransBuffer`, which Editor.u refers to and so must exist for the package to load. The rest of UnrealEd stays out of scope (M12) |
+| M50 | (2026-11-29) The 32-bit builds use x87 floating point (`/arch:IA32`) through phase 4; SSE2 comes with x64 in phase 5. Measured on the phase 3 build against the phase 1 references: SSE2 passed 15 of 75 replays and 72 of 74 screenshot maps, x87 30 of 75 and all 74, and x87 replays stayed matched more than twice as long. This replaces M38's "x87 gives way to SSE2" for phases 3 and 4 |
+| M51 | (2026-11-30) The replay references are re-recorded with phase 3's final build, and later phases compare against those within tolerances. Against the phase 1 references even the x87 build diverges in 44 of 75 sessions: a drift within tolerance tips a discrete choice (an animation, an AI state, an effect spawned or not), the earliest at frame 85. Every session ran to its end, and every first divergence was reviewed before re-recording. The phase 1 references are kept in `~/.cache/defiant/harness/replays-phase1/`. The screenshot references stay phase 1's: all 74 maps pass against them |
+| M52 | (2026-12-02) The matching repository now has all of Editor.dll decompiled. M49's BrushBuilder natives follow it, except `EndBrush`, which needs the editor engine and so still makes nothing. The rest of the editor stays out of scope (M12) |
+| M53 | (2026-12-03) The SDL3 client keeps WinDrv's package and class names, since the retail inis and UMenu.u refer to them and stay unchanged (M12). SDL3 (zlib license) comes as M39 says, its tarball checked by its SHA-256. Without the first-run wizard, a first run that finds the ini's software device picks Direct3D, as the wizard would have offered; the software device's full screen is SDL's desktop full screen with the frame scaled to it, not a display mode change |
+| M54 | (2026-12-03) VulkanDrv copies the D3D7 device's output, not its intent, so that the phase 1 screenshot references (D3D7 on wined3d) still judge it: the D3D7 projection and half-pixel offset, D3D7's texture sizes (256 at most, 4 at least, aspect 2 at most) and mipmap counts, its blending and its quirks (the `PF_Invisible` override, black fog for blended polygons). Its distance fog is wined3d's for pre-transformed vertices, by the vertex's depth rather than its distance, which leaves it nearly invisible as it was on the references; proper fog is a phase 7 candidate. The tests run it on lavapipe. Screenshots taken outside the harness keep D3D7's gamma |
+| M55 | (2026-12-03) With D3DDrv, OpenGLDrv and SoftDrv deleted, the launcher puts VulkanDrv in the ini wherever it names a device the build doesn't have, at every start, in place of M53's first-run choice of Direct3D. Without Vulkan 1.3 the game stops with an error that says so; there is no software fallback. Temporary viewports, which only the editor opens, get NullDrv |
+| M56 | (2026-12-03) The installer (M28–M31, M41, M42) runs in the launcher before `appInit`, which needs `Default.ini`. The launcher starts the engine's allocator first. The manifest, `config/disc-v1.0.sha1`, replaces `config/disc_data.sha1` and is built into the executable. `System/Installed.sha1`, written last, marks a finished install. libunshield comes with zlib's inflate and without its RSA MD5, for which ours stands in. Disc v1.0's cabinets have the US text of `int/Classes.int` and `help/Help.htm` in their EU form; the manifest has the disc's |
+| M57 | (2026-12-03) Native classes and script share natural layouts on both architectures: `/Zp4` and the generated headers' `#pragma pack(4)` go (replacing M44's plan for the 32-bit builds). `UProperty::Link` places each property at its C++ alignment, and `UStruct::Link` rounds a struct up to its largest member's. Script's `int` placeholders for C++ data are script slots, which the C++ code registers with their size and alignment (`IMPLEMENT_SCRIPT_SLOT`) and `tools/gen_classes` declares with the type `module.toml`'s `[slots]` gives. `UClass::Link` stops the game when a native class's size, or an offset `gen_classes` wrote, differs from script's. That check found build 338's byte-aligned `FColor`, which put `ZoneInfo.FogColor` a byte before script's (only replication reads it from C++); `FColor` is 4-byte aligned now. The layouts are in memory only, so packages and saves are untouched |
+| M58 | (2026-12-03) Bytecode keeps its 32-bit layout (M22): where it held an object pointer it holds the object's index in `GObjObjects` (`INDEX_NONE` for none), on both architectures, so code offsets and jump targets don't move. `SerializeExpr` writes the index on load, and every reader goes through `PeekScriptObject`. The native registration list no longer hides its strings and links in `Name` and `_LinkerIndex`, which are 4 bytes; it uses the pointer-sized `Outer`, `_Linker` and `HashNext` |
+| M59 | (2026-12-03) `FMallocWindows` finds a block's pool through a hash table of 16MB regions, each with a table of its 256 chunks of 64KB, in place of the two-level table indexed by address bits that assumed a 32-bit address space. Blocks are aligned to twice a pointer's size, which the free list's links need on x64; the smallest pools grow to match, so the 32-bit build's heap addresses change too (only `UnLight`'s flicker seed read one, and the 32-bit replays still pass) |
+| M60 | (2026-12-03) The x64 build, which has SSE2 and no x87, has its own replay references, recorded with phase 5's final build from the same input as phase 3's (`harness/replays-x64/`), and keeps the phase 1 screenshot references but for two cameras. Against phase 3's x87 references it passes 21 of 75 replays and 72 of 74 screenshot maps, as M50 measured for SSE2; the earliest divergences come at frame 1 (where O'Brien settles on the floor, 2 units apart). A 32-bit build with `/arch:SSE2` gives byte-identical state logs in all 75 sessions and the same two screenshot differences, so x64 adds no divergence of its own. The two cameras, GCM11end_WraithObk's 03 (what shows through an opening at the foot of the pedestal) and M07_KiraL2's 04 (a character's pose), have an x64 picture each in `harness/shots-x64/`. The 32-bit build keeps phase 3's replay references until phase 7 drops it |
+| M61 | (2026-12-03) The Linux builds keep what the code assumes of MSVC. GCC and Clang compile with `-fno-strict-aliasing`, `-fwrapv`, `-fno-delete-null-pointer-checks` (the code tests `this`), `-ffp-contract=off` (no fused multiply-adds, which round differently), `-fsigned-char` and, where the compiler has it, `-fno-lifetime-dse` (`UArrayProperty::DestroyValue` calls a destructor whose stores the C++ destructor that follows relies on); the C++ runtime is linked in statically. Layouts agree with MSVC's, as `UClass::Link` checks (M57): a derived class's first member starts after all of its base (`GCC_BASE`, where the Itanium ABI would reuse the base's tail padding), and a run of bitfields after another kind of member starts a new word (`GCC_PACK`); `tools/gen_classes` writes both. Variables declared in a `for` statement are scoped to it on every compiler (MSVC's `forScope` pragma goes). Objects passed to `printf`-style functions are passed as their text (`*S`): GCC and Clang pass objects through `...` by reference |
+| M62 | (2026-12-03) Where the game depends on what the C runtime does beyond what C promises, Core does it itself, the way Microsoft's runtime does, on every platform. Random numbers come from Core's own generator (`appSRand`, `appRand`, `appFrand`), the linear congruence of Microsoft's C runtime with its 15-bit range: glibc's `rand` has 31 bits, and the harness's replays depend on the seed. `appQsort` is Core's own sort, which leaves elements that compare equal in the order the Windows runtimes leave them (checked against Wine's on 20,000 arrays): `qsort` may order them as it likes, and glibc's keeps them as they came. The game sees the difference: `ULevel::MultiLineCheck` sorts its hits by time and a trace takes the first, so a trace that starts inside a mover returns the mover on Windows, and returned the level on Linux. The Windows builds draw the same numbers and sort the same way as before |
+| M63 | (2026-12-03) The gates run the Linux executable (`DS9`, an ELF file, which `tools/make_test_copy --overlay` puts in the test copy and the harness prefers to `DS9.exe`) natively, under Xvfb, with address-space randomization off (`setarch -R`), as Wine's processes have it (M59), and its log read from standard output. It shares the 64-bit references with the Windows x64 build: `harness/replays-x64/` and the two cameras of `harness/shots-x64/`, both SSE2 builds. Both Linux builds pass all 75 replays against those references as they are, so none was re-recorded: math from glibc's libm has not changed a replay, while the C runtime's `rand` and `qsort` did, until Core took them over (M62) |
+| M64 | (2026-12-03) GCC and Clang build with `-Wall`, but for four kinds of warning that Epic's code gives by design: `-Wsign-compare`, `-Wreorder`, `-Woverloaded-virtual` and (Clang) `-Wunused-private-field`. Vendored headers are system headers. The rest were fixed, but for the unused locals MSVC's baseline also lists and the original's uninitialized read in `C3DSnuggle` (`Neg`), which stay in `config/warnings/x64-gcc.txt` and `x64-clang.txt`. On Linux, `tools/check` builds `x64-gcc`, `x64-clang`, and MSVC's x64 and x86 under Wine, and `--build` (replacing `--arch`) picks the build the gates run on, `x64-gcc` by default. File names on Linux are matched case-insensitively through a cache of each directory's names, read again when its modification time changes (M41); `appFindPackageFile` no longer takes a name without an extension as a file, which found the executable `DS9` for the package `DS9` |
+| M65 | (2026-12-04) Full screen is SDL's desktop full screen, a borderless window over the display, with the frame scaled to it and kept in shape (phase 4). `FullscreenViewportX/Y` at 0 take the desktop's size, and keep following it. The window asks for the display's full pixel density, so on a scaled display the frame has every pixel of the window, and the mouse is given in the frame's pixels. The menus' resolution list (`GetRes`) offers the common 4:3 and wide sizes that fit the desktop, and the desktop's own |
+| M66 | (2026-12-04) Widescreen is Hor+ (`HorPlusFOV`, on by default, `[WinDrv.WindowsClient]`): `FovAngle` stays the horizontal field of view of a 4:3 frame, and a wider frame widens it so that the vertical field of view stays what 4:3 gives (`FSceneNode::ProjectionTan`). It applies to the scene nodes of the viewport's shape (the world, mirrors, warp zones), not to the boxes script draws actors and portals in. At 4:3 and narrower the projection is bit for bit what it was |
+| M67 | (2026-12-04) The HUD and the LCARS menus are laid out by the canvas's size, so they already scale with the resolution; no scale of our own is needed. The menus assume a 4:3 canvas, though, and run off a wide one. With `MenusAt4By3` (on by default), while the menu shows, the HUD's canvas is the 4:3 part in the middle of the frame (`CanvasMenuArea`); M74 gives the console the whole frame back. The rest of what the HUD draws (the letterbox, the communications panel) keeps the whole frame. `UCanvas` gains no members, since its layout is script's |
+| M68 | (2026-12-04) The frame-rate audit played the explore session on TrainingRoom, M03_WorfL1, M04_SiskoL1, CM_Defiant and DS9_Ops, and timed the end cinematic (DS9_Promenade), at 30 ticks a second and at 60 to 240. One thing breaks: `ULevel::Tick` ticks the actors by no less than 1/200 of a second while the level's clock counts real time, so above 200 ticks a second the world runs fast, 1.2 times at 240 (the end cinematic took 55.5 s instead of 66.6 s; it takes 66.6 s at 30, 60 and 120). Below that, jumps peak alike, openings and cinematics take the same time, and paths agree until a collision settles differently with the smaller step, as runs with different steps do. The main loop never ticks the world more than `MAX_WORLD_TICK_RATE` (200) times a second. `MaxFrameRate` (`[WinDrv.WindowsClient]`, 0 by default: no limit but that one) caps a single-player game lower; `appSleep` waits to the microsecond. VulkanDrv's `UseVSync` was on by default, as the D3D device's flips waited for the refresh (M75 turns it off); test runs turn it off |
+| M69 | (2026-12-04) VulkanDrv's `MultiSamples` draws each pixel's samples into an image of its own, kept from frame to frame as the color is, and resolved into the frame at its end; `Anisotropy` filters the filtered textures, not `PF_NoSmooth`'s. Both default to 1, the original's look, and go as far as the device does. The device also enables `shaderDemoteToHelperInvocation`, which the shaders' `discard` needs |
+| M70 | (2026-12-04) Gamepads go through SDL's gamepad API (`UseGamepad`, on by default, since the retail ini has `UseJoystick=False`). A gamepad's buttons and triggers are `Joy1`–`Joy16` in an order that suits the retail bindings, its sticks `JoyX`/`JoyY` and `JoyU`/`JoyV`, its triggers `JoyZ`/`JoyR` and its pad the hat; its axes always have the dead zone. Joysticks are taken up and let go as they are plugged in and out. Other joysticks work as before, with `UseJoystick`. `RawMouse` (on by default) keeps SDL's unaccelerated relative motion; the harness turns gamepads off |
+| M71 | (2026-12-04) The 32-bit Windows build is dropped: its presets, warning baseline, CI job and MSVC download, `/arch:IA32` and the x87 precision switch (`appEnableFastMath`). CMake and `UnVcWin32.h` refuse a 32-bit build. The harness still runs 32-bit executables, since the retail one is |
+| M72 | (2026-12-04) Binary builds are published, which replaces M5's source-only distribution. CI packages the Windows x64 (MSVC) and Linux x64 (GCC) builds on every run: the `DS9TheFallen` folder `cmake --install` lays out (the executable, the player's README and the third-party licenses) as a zip and a tarball, and the debug symbols (the PDB and map; the Linux executable's debug information, which the stripped executable links to) apart. A pushed tag that starts with `v` publishes them as that tag's GitHub release. The Windows executable links the C runtime statically, so it needs no Visual C++ redistributable; the modules are one executable (M10), so nothing shared the runtime DLL. The Linux executable is built on Ubuntu 24.04, whose glibc is the oldest it runs on. The packages hold nothing from the game: the player still installs the data from their own disc (M28–M33) |
+| M73 | (2026-12-05) CI builds with the newest compiler releases on the newest runner images; M9's floors stay as they are, and CI no longer builds with the oldest compilers they allow. Windows runs on `windows-2025`, which has Visual Studio 2026 18.12, with its default toolset, MSVC 14.52, pinned. `config/toolchain/msvc.toml` installs the same toolset for local builds under Wine, with Windows SDK 10.0.26100, the one SDK the image has (10.0.28000 is newer, but the runners lack it). Linux runs on `ubuntu-26.04`. Clang 23 comes from LLVM's own apt repository, whose key CI checks by its fingerprint, since Ubuntu's newest Clang is 22. GCC 16.2 builds in GCC's official image (`gcc:16.2.0-trixie`, Debian 13), since Ubuntu 26.04 has only a snapshot of GCC 16. The published Linux executable still needs no glibc newer than 2.38, so Ubuntu 24.04 stays the oldest Linux it runs on (M72); the GCC job's log names the newest version it needs |
+| M74 | (2026-12-05) The options dialog is UWindow's (UMenu's `DS9_OptionsWindow`), laid out in pixels for 640x480, so unlike the HUD and the LCARS menus it kept its size at any resolution. UWindow scales by its root window's `GUIScale`, which places and sizes all it draws but text, for which UT loaded larger fonts the game doesn't have; the game never sets it. `OptionsScale` (`[WinDrv.WindowsClient]`, 0 by default: the largest whole scale at which 640x480 fits the frame, 1 the original's size) gives the console's root window that scale before the console draws, and the text UWindow's windows draw and measure (`DrawTextClipped`, `TextSize`) is scaled by their root's `GUIScale` (`CanvasWindowScale`). M67's canvas is given back at the frame's width from before the HUD drew, since the HUD narrows the frame (`SetRenderFrame`) until the console's `PostRender` restores it: UWindow drew in the left 4:3 part of a wide frame. The mouse's position, which only UWindow reads, is the frame's again, not moved by the menus' part |
+| M75 | (2026-12-05) VulkanDrv's settings are in `DS9.ini` for the player to find: at startup the launcher adds `[VulkanDrv.VulkanRenderDevice]` with `UseVSync=False`, `MultiSamples=1` and `Anisotropy=1`, and M74's `OptionsScale=0` to `[WinDrv.WindowsClient]`, each only where the ini doesn't have it already, so a player's own value stays. VSync is off by default, unlike M68's default; `MaxFrameRate` and the game's limit of 200 ticks a second still cap the frame rate |
+| M76 | (2026-12-05) CI runs start only for a pushed tag that starts with `v` (the release, M72) and by hand (`workflow_dispatch`, on any branch or tag); pull requests and branch pushes no longer start them. Every target is already built, with its warnings checked, by `tools/check` before a PR (M19), so a run per PR repeated it. Runs on one ref share a concurrency group: a newer run cancels the one in progress and replaces one still waiting, except on tags, whose release runs always finish |
+| M77 | (2026-12-05) Windows gets a second render device, D3D12Drv: Direct3D 12 at feature level 11.0, through a flip-model swapchain on SDL's window, with d3d12.dll and dxgi.dll loaded when it starts, so the game still runs on Vulkan without them. It draws what VulkanDrv draws (M54): the API-independent part of VulkanDrv, the D3D7 render states, batching, texture conversion and the stats, moved into HardwareDrv's `UHardwareRenderDevice`, which both devices derive from; it is no class of script's, so VulkanDrv's class and ini section stay as they were. D3D12 has no dynamic depth states, so a pipeline state is kept for each blending, depth test, depth write and depth bias; alpha blends with the alpha's factors where D3D7's named the color's, which gives the same result. Its shaders are HLSL, compiled by the SDK's fxc (under Wine on a Linux host, with the SDK's `d3dcompiler_47.dll`, since Wine's garbles fxc's headers). The options menu's video page reads the device's `ClassCaption`, which no `.int` gives either device, so the devices give it in code (`FBuiltinLocalization`, used when the `.int` files lack the key); its Change button restarts the game with `-changevideo`, for which the retail launcher showed its device wizard and ours asks which device to use. D3D12Drv is the Windows build's default device, VulkanDrv Linux's: the launcher's ini fix-up (M55) puts the platform's default wherever the ini names a device the build doesn't have (so an ini from Windows that names D3D12Drv gets VulkanDrv on Linux), and adds `[D3D12Drv.D3D12RenderDevice]` with M75's settings. An ini that already names VulkanDrv keeps it. When the ini's devices don't start, the viewport tries the others the game has, so a Windows machine without Direct3D 12 plays on Vulkan, and one without Vulkan 1.3 on Direct3D 12. The gates still run Vulkan, which the harness names; D3D12Drv passes the screenshot test on Wine's vkd3d over lavapipe (`DEFIANT_RENDER_DEVICE=D3D12Drv.D3D12RenderDevice`) |

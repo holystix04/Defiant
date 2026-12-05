@@ -1,0 +1,366 @@
+/*=============================================================================
+	HardwareDrv.h: what the hardware render devices share (PLAN.md M54,
+	M77): they draw what the Direct3D 7 device drew, the same way, through
+	an API of their own.
+
+	UHardwareRenderDevice keeps Direct3D 7's render states as Direct3D had
+	them (FHardwareStates), set by the same calls in the same order, and
+	makes the same vertices, texture conversions, texture stages, blending
+	and fog. A device built on it (VulkanDrv, D3D12Drv) gives it textures,
+	batches drawn with the states it asks for, and frames: an image of the
+	frame's own, which ReadPixels reads as rendered, put on the window
+	scaled to fit and with the player's brightness.
+
+	It is a C++ class between URenderDevice and each device, not a class of
+	its own to the engine: each device declares its class with this one as
+	its Super, and its StaticConstructor calls this one's, which adds the
+	settings they share to the device's class.
+=============================================================================*/
+
+#ifndef _INC_HARDWAREDRV
+#define _INC_HARDWAREDRV
+
+#include "SDLDrv.h"
+
+/*-----------------------------------------------------------------------------
+	The Collective's additions.
+-----------------------------------------------------------------------------*/
+
+// Poly flags of the game's own, as UnMeshRn.cpp sets them: the first takes
+// PF_CloudWavy's bit, and the second has no name in Epic's code.
+#define PF_Blended		0x00020000	/* STY_Blended: by the device's blend ratio. */
+#define PF_Subtractive	0x20000000	/* STY_Subtractive. */
+
+// Depth tests beyond the four UnRenDev.h names, which the game also asks for.
+enum
+{
+	ZTEST_Greater	= 5,
+	ZTEST_Always	= 6,
+};
+
+/*-----------------------------------------------------------------------------
+	Direct3D 7's states.
+-----------------------------------------------------------------------------*/
+
+// The blend factors Direct3D used, as D3DBLEND_*. Its alpha blends with the
+// same factors as the color.
+enum EHardwareBlend
+{
+	HBLEND_Zero,
+	HBLEND_One,
+	HBLEND_SrcColor,
+	HBLEND_InvSrcColor,
+	HBLEND_SrcAlpha,
+	HBLEND_InvSrcAlpha,
+	HBLEND_DestColor,
+};
+
+// The depth tests, in the order Vulkan numbers them (Direct3D 12's are one
+// more).
+enum EHardwareCompare
+{
+	HCMP_Never,
+	HCMP_Less,
+	HCMP_Equal,
+	HCMP_LessEqual,
+	HCMP_Greater,
+	HCMP_NotEqual,
+	HCMP_GreaterEqual,
+	HCMP_Always,
+};
+
+// Stage 0's color operation (D3DTSS_COLOROP).
+enum EHardwareColorOp
+{
+	HCOLOROP_Modulate,			// Texture times diffuse.
+	HCOLOROP_BlendDiffuseAlpha,	// Texture over diffuse by the diffuse alpha.
+	HCOLOROP_Disable,			// The diffuse color alone.
+};
+
+//
+// The render states the device sets, as Direct3D had them.
+//
+struct FHardwareStates
+{
+	UBOOL	AlphaBlendEnable;
+	BYTE	SrcBlend;			// EHardwareBlend.
+	BYTE	DestBlend;
+	UBOOL	ZWriteEnable;
+	BYTE	ZFunc;				// EHardwareCompare.
+	UBOOL	AlphaTestEnable;	// Alpha greater than 127.
+	UBOOL	SpecularEnable;
+	UBOOL	FogEnable;			// Linear table fog.
+	FColor	FogColor;
+	FLOAT	FogStart;
+	FLOAT	FogEnd;
+	INT		ZBias;				// Direct3D 7's ZBIAS, 0 to 16.
+	BYTE	ColorOp0;			// EHardwareColorOp.
+	UBOOL	ColorOp1;			// Stage 1 multiplies by its texture.
+	UBOOL	PointFilter0;		// Stage 0 samples without filtering.
+};
+
+/*-----------------------------------------------------------------------------
+	Drawing.
+-----------------------------------------------------------------------------*/
+
+//
+// A vertex as Direct3D 7 took it, transformed and lit (D3DFVF_XYZRHW): the
+// devices' shaders read this layout.
+//
+struct FHardwareVertex
+{
+	FLOAT	SX, SY;			// On the screen, in pixels; centers are on whole numbers.
+	FLOAT	SZ;				// Depth, 0 to 1.
+	FLOAT	RHW;			// 1/W.
+	FLOAT	U0, V0;			// Stage 0's texture coordinates.
+	FLOAT	U1, V1;			// Stage 1's.
+	DWORD	Diffuse;		// 0xAARRGGBB, as D3DCOLOR.
+	DWORD	Specular;
+};
+
+// What a draw does, as the scene shaders' flags.
+enum ESceneFlags
+{
+	SCENE_Texture0			= 1,
+	SCENE_BlendDiffuseAlpha	= 2,
+	SCENE_Texture1			= 4,
+	SCENE_Specular			= 8,
+	SCENE_AlphaTest			= 16,
+	SCENE_Fog				= 32,
+};
+
+//
+// The scene shaders' constants (VulkanDrv's Scene.glsl, D3D12Drv's
+// Scene.hlsl).
+//
+struct FSceneConstants
+{
+	FLOAT	FogColor[4];
+	FLOAT	ScreenScale[2];
+	FLOAT	FogEnd;
+	FLOAT	FogScale;
+	DWORD	Flags;
+	DWORD	Pad[3];
+};
+
+// The samplers: filtering, and whether the mipmaps are used.
+enum
+{
+	SAMPLER_Point	= 1,
+	SAMPLER_Mips	= 2,
+	SAMPLER_MAX		= 4,
+};
+
+//
+// A texture in the cache, by its cache ID. Each device keeps its own kind,
+// with what its API made for it.
+//
+struct FHardwareTexture
+{
+	QWORD	CacheID;
+	UBOOL	BC1;				// DXT1's blocks; else 8 bits a channel, as FColor.
+	INT		USize, VSize;		// Of its first level.
+	INT		Levels;
+	INT		FirstMip;			// The engine's first mipmap it has.
+	FLOAT	UScale, VScale;		// Texture coordinates from texels.
+	FColor	MaxColor;
+};
+
+//
+// The state a batch of geometry is drawn with: what changes it ends the
+// batch.
+//
+struct FHardwareDrawState
+{
+	DWORD				PipelineKey;	// See UHardwareRenderDevice::PipelineKey.
+	UBOOL				ZWrite;
+	INT					ZFunc;			// EHardwareCompare.
+	INT					ZBias;
+	FHardwareTexture*	Textures[2];
+	INT					Samplers[2];
+	FSceneConstants		Constants;
+};
+
+//
+// A texture stage's texture.
+//
+struct FHardwareStage
+{
+	QWORD				TextureCacheID;
+	FHardwareTexture*	Texture;
+	FPlane				MaxColor;
+	FLOAT				UScale, VScale;
+	UBOOL				UseMips;
+	void Flush()
+	{
+		TextureCacheID	= 0;
+		Texture			= NULL;
+		MaxColor		= FPlane(1,1,1,1);
+	}
+};
+
+/*-----------------------------------------------------------------------------
+	UHardwareRenderDevice.
+-----------------------------------------------------------------------------*/
+
+class UHardwareRenderDevice : public URenderDevice
+{
+public:
+	// What DECLARE_CLASS would give, for CPP_PROPERTY and the devices'
+	// Super; StaticClass stays URenderDevice's.
+	typedef URenderDevice Super;
+	typedef UHardwareRenderDevice ThisClass;
+
+	// Options, which each device's class has under its own name in the ini.
+	BITFIELD		UseMipmapping GCC_BASE(URenderDevice);
+	BITFIELD		UseTrilinear;
+	BITFIELD		UseMultitexture;
+	BITFIELD		UseVertexFog;		// Fogged gouraud polygons in one pass, by the specular color.
+	BITFIELD		UseDistanceFog;
+	BITFIELD		UsePrecache;
+	BITFIELD		UseVSync;
+	INT				MultiSamples;		// Samples a pixel, for smoother edges; 1 draws as the original did.
+	INT				Anisotropy;			// Anisotropic texture filtering up to this; 1 filters as the original did.
+
+	// The window.
+	SDL_Window*		Window;
+	UBOOL			SwapchainStale;		// The window changed; its swapchain is made again.
+
+	// The frame, drawn in an image of its own.
+	INT				FrameX, FrameY;
+	UBOOL			ColorReady;			// That image holds a frame, ready for sampling.
+	UBOOL			InFrame;			// Between Lock and Unlock.
+	UBOOL			Uploading;			// Texture uploads are being recorded, for before the frame's drawing.
+	UBOOL			SupportsBC;			// The device takes DXT1 textures as they are.
+
+	// Textures.
+	TMap<QWORD,FHardwareTexture*> Textures;
+	TArray<FHardwareTexture*> RetiredTextures;	// To destroy once the frame that uses them is done.
+	FHardwareTexture*	WhiteTexture;			// Stands in for a stage without one.
+	DWORD			AlphaPalette[NUM_PAL_COLORS];
+
+	// What is being drawn.
+	FHardwareStates	States;
+	FHardwareStage	Stages[2];
+	DWORD			CurrentPolyFlags;
+	FLOAT			ProjectionZ33, ProjectionZ43;	// Direct3D's projection: depth from 1/W.
+	FPlane			FlashScale;
+	FPlane			FlashFog;
+	DWORD			LockFlags;
+	BYTE*			HitData;
+	INT*			HitSize;
+	TArray<FHardwareVertex>	BatchVerts;		// Room for the batch; the first NumBatchVerts are in it.
+	TArray<DWORD>	BatchIndices;
+	INT				NumBatchVerts;
+	INT				NumBatchIndices;
+	FHardwareDrawState BatchState;
+	UBOOL			BatchStateValid;	// BatchState is what the device has set.
+
+	// Blending and fog.
+	FLOAT			BlendRatio;
+	FLOAT			FogDistance;
+	FColor			FogColor;
+	UBOOL			FogColorIsBlack;
+	UBOOL			FogIsBlack;
+	FLOAT			Gamma;
+
+	// Stats.
+	INT				StatSurfs, StatPolys, StatTiles, StatBatches, StatUploads;
+
+	// Constructors.
+	void StaticConstructor();
+
+	// UObject interface.
+	void ShutdownAfterError();
+
+	// URenderDevice interface.
+	UBOOL Init( UViewport* InViewport, INT NewX, INT NewY, INT NewColorBytes, UBOOL Fullscreen );
+	UBOOL SetRes( INT NewX, INT NewY, INT NewColorBytes, UBOOL Fullscreen );
+	void Exit();
+	void Flush();
+	UBOOL Exec( const TCHAR* Cmd, FOutputDevice& Ar );
+	void Lock( FPlane FlashScale, FPlane FlashFog, FPlane ScreenClear, DWORD RenderLockFlags, BYTE* HitData, INT* HitSize );
+	void Unlock( UBOOL Blit );
+	void DrawComplexSurface( FSceneNode* Frame, FSurfaceInfo& Surface, FSurfaceFacet& Facet );
+	void DrawGouraudPolygon( FSceneNode* Frame, FTextureInfo& Info, FTransTexture** Pts, int NumPts, DWORD PolyFlags, FSpanBuffer* Span );
+	void DrawTile( FSceneNode* Frame, FTextureInfo& Info, FLOAT X, FLOAT Y, FLOAT XL, FLOAT YL, FLOAT U, FLOAT V, FLOAT UL, FLOAT VL, class FSpanBuffer* Span, FLOAT Z, FPlane Color, FPlane Fog, DWORD PolyFlags );
+	void Draw2DLine( FSceneNode* Frame, FPlane Color, DWORD LineFlags, FVector P1, FVector P2 );
+	void Draw2DPoint( FSceneNode* Frame, FPlane Color, DWORD LineFlags, FLOAT X1, FLOAT Y1, FLOAT X2, FLOAT Y2, FLOAT Z );
+	void ClearZ( FSceneNode* Frame );
+	void PushHit( const BYTE* Data, INT Count );
+	void PopHit( INT Count, UBOOL bForce );
+	void GetStats( TCHAR* Result );
+	void ReadPixels( FColor* Pixels, INT BitCount );
+	void EndFlash();
+	void SetFogActive( UBOOL bActive, UBOOL bBlack );
+	UBOOL SetFogDistance( FLOAT Distance, FColor Color );
+	UBOOL SetBlendRatio( FLOAT Ratio );
+	UBOOL SetDepthBias( FLOAT Bias );
+	UBOOL SetZBufferTest( EZBufferTest Test );
+	void PrecacheTexture( FTextureInfo& Info, DWORD PolyFlags );
+
+	// UHardwareRenderDevice interface: the drawing.
+	void SetBlending( DWORD PolyFlags );
+	void SetTexture( INT Stage, FTextureInfo& Info, DWORD PolyFlags, UBOOL Precache );
+	FHardwareVertex* AddFan( INT NumPts );
+	FHardwareVertex* AddLineStrip( INT NumPts );
+	void CommitState( UBOOL Lines );
+	void FlushBatch();
+	void RetireTextures();
+	void ReleaseTextures();
+	static DWORD PipelineKey( const FHardwareStates& S, UBOOL Lines );
+
+	// UHardwareRenderDevice interface: what each device does with its API.
+
+	// The API's name, for the log.
+	virtual const TCHAR* ApiName()=0;
+
+	// The viewport's blit flag for the device's windows (BLIT_Vulkan, BLIT_D3D12).
+	virtual DWORD BlitFlag()=0;
+
+	// Starts the device on the window, or returns 0 with the reason logged;
+	// stops it, letting go of everything it made. (Stopping a device that
+	// didn't start, or only partly, is fine.)
+	virtual UBOOL StartDevice()=0;
+	virtual void StopDevice()=0;
+	virtual UBOOL DeviceStarted()=0;
+
+	// Waits until the device is done with every frame it was given.
+	virtual void WaitIdle()=0;
+
+	// A frame: begun with the depth cleared, and the color cleared to
+	// ScreenClear if asked; ended, and shown on the window if Blit.
+	virtual void BeginFrame( FPlane ScreenClear )=0;
+	virtual void EndFrame( UBOOL Blit )=0;
+
+	// Clears the depth of the whole frame, in the middle of it.
+	virtual void ClearDepth()=0;
+
+	// Sets what the next batch is drawn with: S, where BatchState (if
+	// BatchStateValid) is what was set before.
+	virtual void ApplyState( const FHardwareDrawState& S )=0;
+
+	// Draws the batch's NumBatchIndices indices of NumBatchVerts vertices,
+	// with what ApplyState last set.
+	virtual void DrawBatch( UBOOL Lines )=0;
+
+	// The last frame's pixels, FrameX by FrameY, as FColor's bytes. Returns 0
+	// if they can't be had.
+	virtual UBOOL ReadFrame( TArray<DWORD>& Pixels )=0;
+
+	// Textures: made, then their levels written between StartUpload and
+	// FinishUpload, before the frame that uses them is drawn. UploadLevel
+	// returns where to write Rows rows of RowSize bytes each, Pitch bytes
+	// apart. DestroyTexture lets go of one no frame uses any more.
+	virtual FHardwareTexture* CreateTexture( QWORD CacheID, UBOOL BC1, INT USize, INT VSize, INT Levels )=0;
+	virtual void StartUpload( FHardwareTexture* Tex )=0;
+	virtual BYTE* UploadLevel( FHardwareTexture* Tex, INT Level, INT RowSize, INT Rows, INT& Pitch )=0;
+	virtual void FinishUpload( FHardwareTexture* Tex )=0;
+	virtual void DestroyTexture( FHardwareTexture* Tex )=0;
+};
+
+#endif
+
+/*-----------------------------------------------------------------------------
+	The End.
+-----------------------------------------------------------------------------*/

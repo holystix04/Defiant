@@ -1,0 +1,16 @@
+# A first replay session, written by hand: Worf in TrainingRoom walks,
+# turns, strafes, jumps and fires. Control starts at frame 157, after the
+# beam-in. Make the session with:
+#   tools/replay_test script training_basics TrainingRoom config/replays/training_basics.txt
+rate 30
+seed 1
+frames 600
+hold 180 240 W              # forward, 2 s
+axis 250 280 MouseX 12      # turn right
+hold 290 340 W
+hold 350 390 D              # strafe right
+tap 400 Space               # jump
+hold 430 470 A              # strafe left
+axis 480 500 MouseX -15     # turn left
+hold 510 520 LeftMouse      # fire
+hold 530 580 S              # back off

@@ -1,0 +1,25 @@
+# UT 432 public source: the primary reference (AGENTS.md Hard Rule 3). It may be
+# copied and adapted; derived files keep Epic's notices and terms.
+#
+# Origin: Epic released it as ut432pubsrc.zip on unreal.epicgames.com/files/.
+# That URL is gone and the Wayback Machine only holds a 404 for it, and no
+# other copy of the zip has turned up. We use the 2014 GitHub mirror below,
+# which keeps the original CRLF line endings. An independent copy
+# (github.com/wallabra/ut432-headers-meson, root/) has identical contents
+# apart from line endings, which supports the mirror being unaltered.
+#
+# Contents: Core/Inc and Engine/Inc headers with Core.lib/Engine.lib,
+# Window.h with Window.lib, D3DDrv and OpenGLDrv source, UCC, the Linux
+# drivers and launcher (XDrv, XLaunch, XMesaGLDrv) and Setup. The Windows
+# launcher is only present as Engine/Inc/UnEngineWin.h: the zip's Launch
+# group is commented out in System/SetupPubSrc.ini. ENGINE_VERSION is 430.
+#
+# tools/setup_references clones it into ~/.cache/defiant/ut432pubsrc/ and
+# checks every file against `sha256_list`. Nothing from it is committed
+# except files we adapt, which keep Epic's notices.
+
+[ut432pubsrc]
+repo = "https://github.com/wrstone/ut432pubsrc"
+commit = "745fd6918d87426a3a42dee15a70d9d35ab92b4e"
+tree = "69958d2c7935db8d25c4eccf6799f70d4e63e857"
+sha256_list = "ut432pubsrc.sha256"

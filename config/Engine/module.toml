@@ -1,0 +1,14 @@
+# Engine.dll: the engine and The Collective's game code.
+# tools/gen_classes reads its exports.
+# (How the module is built is in src/Engine/CMakeLists.txt.)
+
+[module]
+binary = "system/Engine.dll"
+base = 0x10300000
+
+# Script's ints that C++ keeps a pointer in, which take a pointer's room on
+# 64-bit (AStatLog.cpp and UnScript.cpp register them with the loader).
+[slots]
+"StatLog.Context" = "UPTRINT"
+"StatLogFile.LogAr" = "UPTRINT"
+"TimeDemo.FileAr" = "UPTRINT"

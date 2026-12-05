@@ -1,0 +1,30 @@
+# The warnings the x64-clang build has: the file, the warning and its text.
+# tools/check fails on any other; tools/check --update-warnings rewrites this.
+build/x64-clang/_deps/sdl3-src/src/core/linux/SDL_evdev_kbd.c: -Wunused-but-set-global: variable 'SDL_EVDEV_kdb_cleanup_siginfo' set but not used
+build/x64-clang/_deps/sdl3-src/src/core/linux/SDL_evdev_kbd.c: -Wunused-but-set-global: variable 'SDL_EVDEV_kdb_cleanup_ucontext' set but not used
+build/x64-clang/_deps/sdl3-src/src/joystick/SDL_gamepad.c: -Wunused-but-set-global: variable 's_pXInputMapping' set but not used
+src/C3D/src/C3DQuat.cpp: -Wunused-but-set-variable: variable 'Left' set but not used
+src/Core/Inc/FMallocWindows.h: -Wunused-but-set-variable: variable 'FreeCount' set but not used
+src/Core/Src/UnCache.cpp: -Wunused-but-set-variable: variable 'MemoryCount' set but not used
+src/Core/Src/UnObj.cpp: -Wunused-but-set-variable: variable 'HashCount' set but not used
+src/Core/Src/UnObj.cpp: -Wunused-but-set-variable: variable 'ObjCount' set but not used
+src/Core/Src/UnObj.cpp: -Wunused-but-set-variable: variable 'ThisName' set but not used
+src/Engine/Src/CTVEUnPawn.cpp: -Wunused-variable: unused variable 'EndTime'
+src/Engine/Src/CTVEUnPawn.cpp: -Wunused-variable: unused variable 'MoveSquared'
+src/Engine/Src/CTVEUnPawn.cpp: -Wunused-variable: unused variable 'StartTime'
+src/Engine/Src/CTVEUnPhysic.cpp: -Wunused-variable: unused variable 'DesiredDir'
+src/Engine/Src/CTVEUnPhysic.cpp: -Wunused-variable: unused variable 'MoveHeight'
+src/Engine/Src/CTVEUnPhysic.cpp: -Wunused-variable: unused variable 'VelDir'
+src/Engine/Src/UnActCol.cpp: -Wunused-but-set-global: variable 'GActorsAdded' set but not used
+src/Engine/Src/UnActCol.cpp: -Wunused-but-set-global: variable 'GUsed' set but not used
+src/Engine/Src/UnDemoRec.cpp: -Wunused-but-set-variable: variable 'PlayedThisTick' set but not used
+src/Engine/Src/UnDemoRec.cpp: -Wunused-variable: unused variable 'Spectator'
+src/Engine/Src/UnLevAct.cpp: -Wunused-variable: unused variable 'EndTime'
+src/Engine/Src/UnLevAct.cpp: -Wunused-variable: unused variable 'StartTime'
+src/Engine/Src/UnPhysic.cpp: -Wunused-variable: unused variable 'subLoc'
+src/Engine/Src/UnPhysic.cpp: -Wunused-variable: unused variable 'subMove'
+src/Engine/Src/UnScript.cpp: -Wunused-variable: unused variable 'HitLocation'
+src/Fire/Src/UnFractal.cpp: -Wunused-variable: unused variable 'LastRight'
+src/IpDrv/Src/InternetLink.cpp: -Wunused-variable: unused variable 'ValidationLen'
+src/Render/Src/UnLight.cpp: -Wunused-variable: unused variable 'Diffuse'
+src/Render/Src/UnLight.cpp: -Wunused-variable: unused variable 'RadiusMult'

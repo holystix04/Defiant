@@ -1,0 +1,255 @@
+#!/usr/bin/env python3
+"""Replay test: recorded input played back, with the actor-state log
+compared against a reference (PLAN.md §9).
+
+The game runs under the test harness (src/Engine/Inc/UnHarness.h): a fixed
+tick length, a virtual clock and a fixed seed, with the input of a recorded
+session fed in at the frames it arrived in and the real devices ignored.
+Every frame, the harness writes each actor's class, state, physics,
+location, rotation, velocity, animation and health. From phase 3 (PLAN.md
+M38), positions, velocities, rotations and the level's clock are compared
+within tolerances (defiant/harness.py, Tolerance) and everything else
+exactly; --exact compares every byte, as through phase 2. The report names
+the first frame and actor out of tolerance, and the largest drift within
+it.
+
+    tools/replay_test                        replay every session, compare
+    tools/replay_test NAME...                just these sessions
+    tools/replay_test --video [NAME...]      ... and save an MP4 of each replay
+    tools/replay_test --exact [NAME...]      ... comparing every byte
+    tools/replay_test record NAME MAP        play MAP yourself, recorded as NAME
+    tools/replay_test script NAME MAP FILE [--frames N]
+                                             make NAME from a hand-written input script
+    tools/replay_test make                   make every scripted session in
+                                             config/replays/sessions.txt that is missing
+    tools/replay_test rebase NAME...         replay and take the result as the reference
+    tools/replay_test list                   the sessions there are
+
+Recording runs on your display at 30 ticks a second, without sound (as every
+test run is), until you quit the game. The reference is then taken from a
+replay under Xvfb, which is checked against the state the session itself
+logged. An input script (see defiant/harness.py, compile_script) is the
+same thing written by hand:
+
+    frames 600
+    hold 180 240 W              # W down at frame 180, up at 240
+    axis 250 280 MouseX 10      # mouse moves 10 right every frame
+    tap 400 Space
+
+Sessions live in ~/.cache/defiant/harness/replays/<NAME>/: map.txt,
+input.txt, state.txt.gz and, with --video, video.mp4. They are derived from
+the game and never committed (Hard Rule 1). A 64-bit test copy has its own
+references in harness/replays-x64/ (PLAN.md M60); rebase there takes a
+session's input from the 32-bit set when it has none of its own.
+"""
+
+from __future__ import annotations
+
+import argparse
+import gzip
+import shutil
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from defiant import harness as h  # noqa: E402
+
+TOOL = "replay_test"
+COMMANDS = ("record", "script", "make", "rebase", "list", "run")
+SESSIONS = h.env.CONFIG / "replays" / "sessions.txt"
+
+
+def log(msg: str) -> None:
+    h.log(TOOL, msg)
+
+
+X86_REPLAYS = h.REPLAYS_BY_MACHINE[0x14C]
+
+
+def session(name: str) -> Path:
+    d = h.REPLAYS / name
+    if not (d / "input.txt").is_file():
+        sys.exit(f"error: no session {name!r} in {h.REPLAYS}")
+    return d
+
+
+def replay(name: str, out: Path, args) -> tuple[h.Result, Path]:
+    """Replay a session into out; returns the run and its gzipped state log."""
+    d = session(name)
+    out.mkdir(parents=True, exist_ok=True)
+    state = out / "state.txt"
+    params = [f"HARNESSREPLAY={h.win(d / 'input.txt')}", f"HARNESSSTATE={h.win(state)}"]
+    if args.video:
+        params.append(f"HARNESSVIDEO={h.win(out / 'video.raw')}")
+    result = h.run_game((d / "map.txt").read_text().strip(), params, visible=args.visible, timeout=args.timeout)
+    (out / "log.txt").write_text("\n".join(result.log) + "\n")
+    if args.video:
+        h.encode_video(out / "video.raw", out / "video.mp4", result)
+    gz = out / "state.txt.gz"
+    if state.is_file():
+        with open(state, "rb") as f, gzip.open(gz, "wb", compresslevel=6) as g:
+            shutil.copyfileobj(f, g)
+        state.unlink()
+    return result, gz
+
+
+def rebase(name: str, args) -> bool:
+    d, x86 = h.REPLAYS / name, X86_REPLAYS / name
+    if not (d / "input.txt").is_file() and d != x86 and (x86 / "input.txt").is_file():
+        # The 64-bit references replay the 32-bit sessions' input. What a
+        # recorded session logged as it was played is the 32-bit game's, so
+        # it stays behind.
+        d.mkdir(parents=True, exist_ok=True)
+        for f in ("map.txt", "input.txt", "script.txt"):
+            if (x86 / f).is_file():
+                shutil.copyfile(x86 / f, d / f)
+    d = session(name)
+    tmp = h.run_dir("rebase") / name
+    result, gz = replay(name, tmp, args)
+    if not result.ok or not gz.is_file():
+        log(f"FAIL {name}: {'; '.join(result.failures) or 'no state log'}")
+        return False
+    shutil.copyfile(gz, d / "state.txt.gz")
+    if (tmp / "video.mp4").is_file():
+        shutil.copyfile(tmp / "video.mp4", d / "video.mp4")
+    frames = sum(1 for _ in h.read_frames(d / "state.txt.gz"))
+    log(f"ok   {name}: reference taken, {frames} frames in {result.seconds}s -> {d}")
+    # A recorded session logged its own state while it was played: the
+    # replay has to agree with it, or the recording missed something.
+    played = d / "played.txt.gz"
+    if played.is_file():
+        diff = h.compare_states(played, d / "state.txt.gz")
+        if diff.first:
+            log(f"       WARNING: the replay differs from the session as played: {diff.first}")
+            return False
+        log(f"       the replay matches the session as played ({diff.frames} frames)")
+    return True
+
+
+def run(name: str, out_root: Path, args) -> bool:
+    d = h.REPLAYS / name
+    if not (d / "state.txt.gz").is_file():
+        log(f"FAIL {name}: no reference; take one with: tools/replay_test rebase {name}")
+        return False
+    result, gz = replay(name, out_root / name, args)
+    failures = list(result.failures)
+    frames = 0
+    if gz.is_file():
+        diff = h.compare_states(d / "state.txt.gz", gz, h.EXACT if args.exact else h.Tolerance())
+        frames = diff.frames
+        if diff.first:
+            failures.append(diff.first)
+    else:
+        failures.append("no state log")
+    status = "FAIL" if failures else "ok"
+    log(f"{status:4} {name}: {frames} frames compared, {result.seconds}s")
+    for f in failures:
+        log(f"       {f}")
+    if gz.is_file() and diff.worst:
+        log(f"       largest drift within tolerance: {diff.drift()}")
+    return not failures
+
+
+def new_session(name: str, map_name: str) -> Path:
+    if map_name not in h.all_maps():
+        sys.exit(f"error: unknown map {map_name}")
+    d = h.REPLAYS / name
+    if d.exists():
+        sys.exit(f"error: session {name!r} exists; delete {d} first")
+    d.mkdir(parents=True)
+    (d / "map.txt").write_text(map_name + "\n")
+    return d
+
+
+def main() -> None:
+    # Options may come before or after the command, which defaults to run.
+    flags = ("--video", "--visible", "--exact")
+    argv = [a for a in sys.argv[1:] if a not in flags]
+    opts = [a for a in sys.argv[1:] if a in flags]
+    if not argv or argv[0] not in COMMANDS and argv[0] not in ("-h", "--help"):
+        argv.insert(0, "run")
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--video", action="store_true", help="save an MP4 of each replay (needs ffmpeg)")
+    ap.add_argument("--visible", action="store_true", help="replay on the current display instead of Xvfb")
+    ap.add_argument("--exact", action="store_true", help="compare every byte, with no tolerance")
+    ap.add_argument("--timeout", type=float, default=1800, help="seconds allowed per run")
+    sub = ap.add_subparsers(dest="command", required=True)
+    p = sub.add_parser("run", help="replay sessions and compare (the default)")
+    p.add_argument("names", nargs="*")
+    p = sub.add_parser("record", help="play a map yourself and record it")
+    p.add_argument("name")
+    p.add_argument("map")
+    p = sub.add_parser("script", help="make a session from an input script")
+    p.add_argument("name")
+    p.add_argument("map")
+    p.add_argument("file", type=Path)
+    p.add_argument("--frames", type=int, help="the session's length, in place of the script's")
+    sub.add_parser("make", help="make the missing sessions of config/replays/sessions.txt")
+    p = sub.add_parser("rebase", help="replay and take the result as the reference")
+    p.add_argument("names", nargs="+")
+    sub.add_parser("list", help="list the sessions")
+    args = ap.parse_args(opts + argv)
+
+    if args.command == "list":
+        for d in sorted(h.REPLAYS.glob("*/input.txt")) if h.REPLAYS.is_dir() else []:
+            ref = "reference" if (d.parent / "state.txt.gz").is_file() else "no reference"
+            log(f"{d.parent.name}: {(d.parent / 'map.txt').read_text().strip()}, {ref}")
+        return
+
+    h.require_copy()
+    if args.video and not shutil.which("ffmpeg"):
+        sys.exit("error: --video needs ffmpeg")
+    h.write_inis()
+
+    if args.command == "record":
+        d = new_session(args.name, args.map)
+        log(f"recording {args.name} on {args.map}: play, then quit the game to finish")
+        played = d / "played.txt"
+        result = h.run_game(args.map, [f"HARNESSRECORD={h.win(d / 'input.txt')}", f"HARNESSSTATE={h.win(played)}"],
+                            visible=True, timeout=args.timeout)
+        if played.is_file():
+            with open(played, "rb") as f, gzip.open(d / "played.txt.gz", "wb", compresslevel=6) as g:
+                shutil.copyfileobj(f, g)
+            played.unlink()
+        if not result.ok:
+            log(f"the recording run failed: {'; '.join(result.failures)}")
+            sys.exit(1)
+        sys.exit(0 if rebase(args.name, args) else 1)
+    if args.command == "script":
+        text = h.compile_script(args.file.read_text(), args.frames)
+        d = new_session(args.name, args.map)
+        (d / "input.txt").write_text(text, newline="")
+        shutil.copyfile(args.file, d / "script.txt")
+        sys.exit(0 if rebase(args.name, args) else 1)
+    if args.command == "make":
+        ok = True
+        for line in SESSIONS.read_text().splitlines():
+            words = line.split("#", 1)[0].split()
+            if not words or (h.REPLAYS / words[0] / "state.txt.gz").is_file():
+                continue
+            name, map_name, script = words[:3]
+            frames = int(words[3]) if len(words) > 3 else None
+            shutil.rmtree(h.REPLAYS / name, ignore_errors=True)
+            file = SESSIONS.parent / script
+            d = new_session(name, map_name)
+            (d / "input.txt").write_text(h.compile_script(file.read_text(), frames), newline="")
+            shutil.copyfile(file, d / "script.txt")
+            ok = rebase(name, args) and ok
+        sys.exit(0 if ok else 1)
+    if args.command == "rebase":
+        sys.exit(0 if all([rebase(n, args) for n in args.names]) else 1)
+
+    # A 64-bit set not taken yet lists the 32-bit sessions, each to be rebased.
+    names = args.names or sorted(p.parent.name for p in h.REPLAYS.glob("*/input.txt")) \
+        or sorted(p.parent.name for p in X86_REPLAYS.glob("*/input.txt"))
+    if not names:
+        sys.exit("error: no sessions; make one with: tools/replay_test record NAME MAP")
+    out_root = h.run_dir("replays")
+    failed = [n for n in names if not run(n, out_root, args)]
+    log(f"{len(names) - len(failed)}/{len(names)} sessions passed; run in {out_root}")
+    sys.exit(1 if failed else 0)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,227 @@
+#!/usr/bin/env python3
+"""Build the test copy of the game in ~/.cache/defiant/game/ (PLAN.md §9).
+
+The copy is assembled from:
+  - the original install, after checking its binaries against config/game.sha1;
+  - the retail DS9.exe, restored from the installed (no-CD patched) one;
+  - the disc's own copy of any Maps/, Textures/ or Sounds/ file that differs
+    from the install manifest, config/disc-v1.0.sha1 (an install can be
+    damaged: one here had zeroed blocks in Sounds/gen_Dialogue.uax), read
+    from the ISO with 7z;
+  - a CdPath registry value, in the game's own Wine prefix
+    (~/.cache/defiant/wine-game/), pointing at the copy itself, for the
+    retail binaries' CD check (ours has none: PLAN.md M30);
+  - optionally, our build (--overlay DIR: every .dll and .exe in DIR,
+    and the Linux executable DS9, replaces the file of the same name in
+    system/; the retail binaries of config/game.sha1 that DIR has no file
+    for are removed, as the one executable has their code; a Linux
+    executable doesn't need the Wine prefix), with the mark our installer leaves
+    (system/Installed.sha1), so that our executable takes the copy as
+    installed rather than look for the disc (src/Install).
+
+    tools/make_test_copy                 create or refresh the copy
+    tools/make_test_copy --overlay DIR   ... then lay DIR's binaries over it
+    tools/make_test_copy --clean         delete the copy and start again
+
+The original install is only ever read. Files the copy already has are
+refreshed when their size or timestamp differs from the install's, so the
+copy's .ini files go back to the install's on every run; saves and logs,
+which the install does not have, are kept. A Running.ini left by a run that
+did not exit cleanly is removed.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from defiant import env, hashes  # noqa: E402
+
+
+# The disc's directories of plain files (PLAN.md §3).
+PLAIN_DIRS = ("Maps", "Textures", "Sounds")
+
+
+def log(msg: str) -> None:
+    print(f"make_test_copy: {msg}", flush=True)
+
+
+def sha1(path: Path) -> str:
+    return hashlib.sha1(path.read_bytes()).hexdigest()
+
+
+def check_install(install: Path, cfg: dict) -> None:
+    if not install.is_dir():
+        sys.exit(f"error: no game install at {install}: set DEFIANT_GAME_DIR to yours")
+    expected = hashes.read_list(env.CONFIG / cfg["install"]["sha1_list"])
+    # The list has DS9.exe as the owner's install has it, no-CD patched; an
+    # untouched retail one is just as good (restore_retail takes either).
+    retail = cfg.get("retail_ds9", {})
+    bad = [rel for rel, digest in expected.items()
+           if not (install / rel).is_file()
+           or sha1(install / rel) not in {digest, retail.get("sha1") if rel == retail.get("file") else None}]
+    if bad:
+        sys.exit(f"error: {install} does not match config/game.sha1: {', '.join(bad)}")
+    log(f"install verified ({len(expected)} binaries): {install}")
+
+
+def copy_tree(src: Path, dest: Path, skip: set[str]) -> None:
+    """Copy src into dest, using reflinks where the filesystem has them.
+    Only files that are missing or differ in size or mtime are copied."""
+    copied = 0
+    for s in src.rglob("*"):
+        if s.relative_to(src).as_posix() in skip:
+            continue
+        d = dest / s.relative_to(src)
+        if s.is_dir():
+            d.mkdir(parents=True, exist_ok=True)
+            continue
+        st = s.stat()
+        if d.is_file():
+            dt = d.stat()
+            if dt.st_size == st.st_size and int(dt.st_mtime) == int(st.st_mtime):
+                continue
+        d.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["cp", "--reflink=auto", "--preserve=timestamps", str(s), str(d)], check=True)
+        d.chmod(0o644)
+        copied += 1
+    log(f"copied {copied} files into {dest}")
+
+
+def restore_retail(copy: Path, r: dict) -> None:
+    exe = copy / r["file"]
+    data = bytearray(exe.read_bytes())
+    off, retail, patched = r["offset"], bytes.fromhex(r["retail"]), bytes.fromhex(r["patched"])
+    here = bytes(data[off:off + len(retail)])
+    if here == patched:
+        data[off:off + len(retail)] = retail
+    elif here != retail:
+        sys.exit(f"error: {exe} has unexpected bytes {here.hex()} at {off:#x}")
+    if hashlib.sha1(data).hexdigest() != r["sha1"]:
+        sys.exit(f"error: the restored {r['file']} does not hash to {r['sha1']}")
+    exe.write_bytes(data)
+    log(f"restored retail {r['file']} (sha1 {r['sha1'][:12]})")
+
+
+def repair_data(copy: Path, cfg: dict) -> None:
+    """Check the copy's plain data files against the disc's hashes, and
+    take the disc's version of any that differ. The ISO is only read."""
+    disc = cfg["disc"]
+    # The manifest's plain files of the disc; the rest come out of its
+    # cabinets, which 7z can't read.
+    expected = {rel: digest for rel, digest in hashes.read_list(env.CONFIG / disc["sha1_list"]).items()
+                if rel.split("/", 1)[0] in PLAIN_DIRS}
+    dirs = {p.name.lower(): p for p in copy.iterdir() if p.is_dir()}
+    bad = []
+    for rel, digest in expected.items():
+        top, name = rel.split("/", 1)
+        d = dirs.get(top.lower())
+        f = next((p for p in d.iterdir() if p.name.lower() == name.lower()), None) if d else None
+        if f is None or sha1(f) != digest:
+            bad.append((rel, f if f else copy / top.lower() / name))
+    if not bad:
+        log(f"data files verified against the disc ({len(expected)} files)")
+        return
+    iso = Path(os.environ.get("DEFIANT_ISO", disc["default"])).expanduser()
+    seven = shutil.which("7z")
+    if not iso.is_file() or not seven:
+        sys.exit(f"error: {len(bad)} data files differ from the disc ({', '.join(r for r, _ in bad[:5])}); "
+                 f"repairing them needs the ISO ({iso}, or set DEFIANT_ISO) and 7z")
+    for rel, dest in bad:
+        data = subprocess.run([seven, "e", "-so", str(iso), rel], check=True, capture_output=True).stdout
+        if hashlib.sha1(data).hexdigest() != expected[rel]:
+            sys.exit(f"error: {rel} in {iso} does not match config/{disc['sha1_list']} either")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        stamp = dest.stat() if dest.is_file() else None
+        dest.write_bytes(data)
+        if stamp:
+            # The install's timestamp, so that copy_tree leaves the file be.
+            os.utime(dest, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        log(f"took {rel} from the disc: the install's copy differs")
+
+
+def reg_add(genv: dict, key: str, value: str, data: str, *flags: str) -> None:
+    subprocess.run(
+        [env.require("wine"), "reg", "add", key, "/v", value, "/t", "REG_SZ", "/d", data, "/f", *flags],
+        env=genv, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def setup_prefix(copy: Path, cfg: dict) -> None:
+    """The game's own Wine prefix: CdPath pointing at the copy (which only
+    the retail binaries read), and a
+    virtual desktop so the game never changes the real display mode."""
+    genv = env.game_wine_env()
+    env.make_prefix(genv)
+    env.start_wineserver(genv)
+    reg = cfg["registry"]
+    reg_add(genv, reg["key"], reg["value"], env.to_windows(copy), "/reg:32")
+    reg_add(genv, r"HKCU\Software\Wine\Explorer", "Desktop", "Default")
+    reg_add(genv, r"HKCU\Software\Wine\Explorer\Desktops", "Default", cfg["desktop"]["size"])
+    log(f"set {reg['value']} and a {cfg['desktop']['size']} virtual desktop in {genv['WINEPREFIX']}")
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--overlay", type=Path, help="directory of relinked binaries to put in system/")
+    ap.add_argument("--clean", action="store_true", help="delete the existing copy first")
+    args = ap.parse_args()
+
+    cfg = env.game_config()
+    install, copy = env.game_install().resolve(), env.GAME_COPY
+    if copy.resolve() == install or install in copy.resolve().parents:
+        sys.exit("error: the test copy must not be inside the install")
+    check_install(install, cfg)
+
+    if args.clean and copy.exists():
+        log(f"deleting {copy}")
+        shutil.rmtree(copy)
+    copy_tree(install, copy, set(cfg["stale"]["files"]))
+    restore_retail(copy, cfg["retail_ds9"])
+    repair_data(copy, cfg)
+
+    for rel in cfg["stale"]["files"]:
+        (copy / rel).unlink(missing_ok=True)
+    # A Linux executable left by an earlier overlay goes, so that the copy
+    # runs what this call puts in it (tools/defiant/harness.py takes DS9
+    # over DS9.exe).
+    (copy / "system" / "DS9").unlink(missing_ok=True)
+
+    ours = []
+    if args.overlay:
+        ours = sorted(p for p in args.overlay.iterdir()
+                      if p.is_file() and (p.suffix.lower() in (".dll", ".exe") or p.name == "DS9"))
+    if not any(f.name == "DS9" for f in ours):
+        setup_prefix(copy, cfg)
+
+    if args.overlay:
+        for f in ours:
+            shutil.copy2(f, copy / "system" / f.name)
+            log(f"overlaid system/{f.name}")
+        names = {f.name.lower() for f in ours}
+        for rel in hashes.read_list(env.CONFIG / cfg["install"]["sha1_list"]):
+            if Path(rel).name.lower() not in names and (copy / rel).is_file():
+                (copy / rel).unlink()
+                log(f"removed {rel}: the executable has its code")
+        mark_installed(copy, cfg)
+
+
+def mark_installed(copy: Path, cfg: dict) -> None:
+    """The mark our installer leaves when it has installed and checked the
+    data (src/Install/Src/Install.cpp): its first line names the manifest.
+    The test copy's data comes from the original install, checked against
+    config/game.sha1 and the disc's hashes above, not from the installer."""
+    manifest = Path(cfg["disc"]["sha1_list"]).stem
+    (copy / "system" / "Installed.sha1").write_text(
+        f"{manifest}\n# A test copy made by tools/make_test_copy from the original install.\n")
+    log(f"marked the copy as installed ({manifest})")
+
+
+if __name__ == "__main__":
+    main()
