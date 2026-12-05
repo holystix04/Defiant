@@ -260,17 +260,24 @@ GAME_MSGBOX = re.compile(r"^Warning: Message box: (.*)$")
 NATIVE_CRASH = re.compile(r"^General protection fault: ")
 
 
+def uses_vulkan() -> bool:
+    """Whether a game run draws with Vulkan: ours always does, natively or
+    under Wine (whose Direct3D 12 is vkd3d on Vulkan), but for the retail
+    executable's Direct3D 7, which Wine draws with OpenGL."""
+    return native() or not RENDER_DEVICE.startswith("D3DDrv.")
+
+
 def game_env(visible: bool) -> dict[str, str]:
     """The environment for a game run: Wine's for DS9.exe (logging through
-    its debug channels), or for the native executable, Vulkan on lavapipe
-    and no Wayland (xvfb-run gives an X display)."""
+    its debug channels), or the native executable's, with no Wayland
+    (xvfb-run gives an X display). Either way Vulkan runs on lavapipe, and a
+    run that needs Vulkan stops if lavapipe isn't there."""
     if native():
         genv = dict(os.environ)
-        if env.LAVAPIPE.is_file() and "VK_DRIVER_FILES" not in genv:
-            genv["VK_DRIVER_FILES"] = str(env.LAVAPIPE)
     else:
         genv = env.game_wine_env()
         genv["WINEDEBUG"] = "-all,+debugstr,+msgbox,err+seh"
+    env.use_lavapipe(genv, required=uses_vulkan())
     if not visible:
         genv.pop("WAYLAND_DISPLAY", None)
     return genv

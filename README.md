@@ -42,7 +42,7 @@ The player's [`README.txt`](src/Install/README.txt), which comes in the folder, 
 
 - **Linux builds:** GCC 13+ or Clang 17+, CMake 3.25+, `ninja`, `git`, Python 3.11+, and glslang (`glslangValidator`) 14+ for VulkanDrv's shaders. SDL3 and the Vulkan headers are fetched by CMake; SDL needs the X11 and Wayland development headers to build in their support (the CI job in [`.github/workflows/build.yml`](.github/workflows/build.yml) lists the Debian packages).
 - **Windows builds:** Visual Studio with MSVC 14.52 and the Windows SDK, run from an x64 developer prompt. From Linux, `tools/setup_msvc` installs the same toolchain under Wine; that also needs `wine` and msitools (`msiextract`).
-- **The tests** also need `wine` (with 32-bit support, for the retail executable they compare with), `xvfb-run`, `setarch` (util-linux), `7z`, Mesa's lavapipe (`lvp_icd.json`), and your own copy of the game (below).
+- **The tests** also need `wine` (with 32-bit support, for the retail executable they compare with), `xvfb-run`, `setarch` (util-linux), `7z`, Mesa's lavapipe (`vulkan-swrast` on Arch, `mesa-vulkan-drivers` on Debian, Ubuntu and Fedora; the tests stop without it, unless `VK_DRIVER_FILES` names another driver), and your own copy of the game (below).
 
 Caches, downloads and test copies go into `~/.cache/defiant/` (set `DEFIANT_CACHE` for another place). Every download is checked against hashes committed in `config/`, or, for MSVC, in Microsoft's own manifest.
 
