@@ -98,6 +98,12 @@ In [VulkanDrv.VulkanRenderDevice], which the game adds to DS9.ini, and in
       Smoother edges: 2, 4 or 8 samples a pixel. 1 draws as the original.
   Anisotropy=1
       Sharper textures at a slant: up to 16. 1 filters as the original.
+  RayTracedShadows=False
+      True adds shadows traced on the graphics card to the original
+      lighting: actors and movers cast them, and lights no longer shine
+      through walls. It needs a card that traces rays (in Vulkan, with ray
+      queries) and only Vulkan draws them; elsewhere the game draws as
+      before. Still in the making: for now it changes nothing on screen.
 
 Brightness is the game's own setting (F11, or the menus); it no longer
 changes the whole desktop's gamma.

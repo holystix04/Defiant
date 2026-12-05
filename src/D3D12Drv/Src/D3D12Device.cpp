@@ -275,6 +275,11 @@ UBOOL UD3D12RenderDevice::CreateDevice()
 	// Compressed textures: every feature level 11.0 device takes BC1.
 	SupportsBC = 1;
 
+	// Ray tracing would need DXR, Shader Model 6.5 and DXC (PLAN.md M78);
+	// this device draws without it.
+	if( RayTracedShadows )
+		debugf( NAME_Init, TEXT("Direct3D 12: no ray-traced shadows (only VulkanDrv traces them)") );
+
 	// The descriptor heaps.
 	RtvSize		= Device->GetDescriptorHandleIncrementSize( D3D12_DESCRIPTOR_HEAP_TYPE_RTV );
 	DsvSize		= Device->GetDescriptorHandleIncrementSize( D3D12_DESCRIPTOR_HEAP_TYPE_DSV );
