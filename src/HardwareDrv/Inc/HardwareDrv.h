@@ -221,6 +221,7 @@ public:
 	BITFIELD		UseVSync;
 	INT				MultiSamples;		// Samples a pixel, for smoother edges; 1 draws as the original did.
 	INT				Anisotropy;			// Anisotropic texture filtering up to this; 1 filters as the original did.
+	BITFIELD		RayTracedShadows;	// Shadows traced against the scene, on top of the original lighting (PLAN.md M78).
 
 	// The window.
 	SDL_Window*		Window;
@@ -232,6 +233,7 @@ public:
 	UBOOL			InFrame;			// Between Lock and Unlock.
 	UBOOL			Uploading;			// Texture uploads are being recorded, for before the frame's drawing.
 	UBOOL			SupportsBC;			// The device takes DXT1 textures as they are.
+	UBOOL			RayTracing;			// RayTracedShadows is on, and the device started with what tracing needs.
 
 	// Textures.
 	TMap<QWORD,FHardwareTexture*> Textures;

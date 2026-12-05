@@ -56,6 +56,7 @@ void UHardwareRenderDevice::StaticConstructor()
 	new(GetClass(),TEXT("UseVSync"),		RF_Public)UBoolProperty( CPP_PROPERTY(UseVSync        ), TEXT("Options"), CPF_Config );
 	new(GetClass(),TEXT("MultiSamples"),	RF_Public)UIntProperty ( CPP_PROPERTY(MultiSamples    ), TEXT("Options"), CPF_Config );
 	new(GetClass(),TEXT("Anisotropy"),		RF_Public)UIntProperty ( CPP_PROPERTY(Anisotropy      ), TEXT("Options"), CPF_Config );
+	new(GetClass(),TEXT("RayTracedShadows"),RF_Public)UBoolProperty( CPP_PROPERTY(RayTracedShadows), TEXT("Options"), CPF_Config );
 
 	// Until the ini says otherwise, the Direct3D device's settings in the
 	// retail DS9.ini. Its flips waited for the display's refresh; VSync is
@@ -71,6 +72,9 @@ void UHardwareRenderDevice::StaticConstructor()
 	// Neither multisampling nor anisotropic filtering, as the original.
 	MultiSamples		= 1;
 	Anisotropy			= 1;
+
+	// The original's lighting alone, unless asked for more (PLAN.md M78).
+	RayTracedShadows	= 0;
 	VolumetricLighting	= 1;
 	ShinySurfaces		= 1;
 	Coronas				= 1;
@@ -104,6 +108,7 @@ UBOOL UHardwareRenderDevice::Init( UViewport* InViewport, INT NewX, INT NewY, IN
 		return 0;
 	}
 	Window = ((UWindowsViewport*)Viewport)->Window;
+	RayTracing = 0;
 	if( !StartDevice() )
 	{
 		StopDevice();
