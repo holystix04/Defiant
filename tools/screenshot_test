@@ -21,6 +21,10 @@ height) and keeps the list, so later runs use the same ones.
     tools/screenshot_test --rt [--record] [maps]
                                              the same cameras with ray-traced shadows
                                              (PLAN.md M78), against harness/shots-rt/
+    tools/screenshot_test --rt-full [--record] [maps]
+                                             ... with ambient occlusion and soft shadows
+                                             as well (PLAN.md M79), against
+                                             harness/shots-rt-full/
 
 References live in ~/.cache/defiant/harness/shots/<map>/ (cameras.txt and
 one PNG a camera, the frame as rendered; view/ has brightened copies to look
@@ -33,7 +37,9 @@ With --rt, the game runs with RayTracedShadows on, and each map's cameras
 (the ones in shots/<map>/cameras.txt) are compared with harness/shots-rt/:
 pictures our own build took on lavapipe and reviewed by eye, since the
 original has no ray tracing (PLAN.md M78). A run whose device didn't trace
-fails. --record --rt takes them, for maps that have cameras.
+fails. --record --rt takes them, for maps that have cameras. --rt-full is
+--rt with RayTracedAO and RayTracedSoftShadows on as well, against
+harness/shots-rt-full/, which are taken and reviewed the same way.
 
 A camera fails when more than --max-fraction of its pixels differ by more
 than --threshold in any channel, compared brightened (the game is dark; see
@@ -91,11 +97,17 @@ def traced_failures(result: h.Result, args) -> list[str]:
     """With --rt, a run whose device didn't trace shadows fails."""
     if args.rt and not any(h.RAY_TRACING_ON in line for line in result.log):
         return ["the device didn't trace shadows (no ray queries?)"]
+    if args.rt_full and not all(any(on in line for line in result.log) for on in (h.AO_ON, h.SOFT_SHADOWS_ON)):
+        return ["the device didn't trace ambient occlusion and soft shadows"]
     return []
 
 
+def rt_shots(args) -> Path:
+    return h.SHOTS_RT_FULL if args.rt_full else h.SHOTS_RT
+
+
 def references(map_name: str, args) -> Path:
-    return (h.SHOTS_RT if args.rt else h.SHOTS) / map_name
+    return (rt_shots(args) if args.rt else h.SHOTS) / map_name
 
 
 def record(map_name: str, args) -> bool:
@@ -189,7 +201,11 @@ def main() -> None:
                     help="take the 64-bit build's own picture of these cameras")
     ap.add_argument("--rt", action="store_true",
                     help="with ray-traced shadows, against harness/shots-rt/ (PLAN.md M78)")
+    ap.add_argument("--rt-full", action="store_true",
+                    help="with ambient occlusion and soft shadows as well, against harness/shots-rt-full/ (PLAN.md M79)")
     args = ap.parse_args()
+    args.rt = args.rt or args.rt_full
+    rt_flag = "--rt-full " if args.rt_full else "--rt "
 
     h.require_copy()
     if args.rebase_x64:
@@ -213,19 +229,19 @@ def main() -> None:
         maps = args.maps or sorted(p.name for p in refs.iterdir() if any(p.glob("*.png"))) \
             if refs.is_dir() else args.maps
         if not maps:
-            sys.exit(f"error: no references; take them with {'--rt ' if args.rt else ''}--record")
+            sys.exit(f"error: no references; take them with {rt_flag if args.rt else ''}--record")
         missing = [m for m in maps if not (h.SHOTS / m / "cameras.txt").is_file()
-                   or (args.rt and not any((h.SHOTS_RT / m).glob("*.png")))]
+                   or (args.rt and not any((rt_shots(args) / m).glob("*.png")))]
         if missing:
-            sys.exit(f"error: no references for {', '.join(missing)}; take them with {'--rt ' if args.rt else ''}--record")
+            sys.exit(f"error: no references for {', '.join(missing)}; take them with {rt_flag if args.rt else ''}--record")
     unknown = [m for m in maps if m not in known]
     if unknown:
         sys.exit(f"error: unknown maps: {', '.join(unknown)}")
     if not shutil.which("ffmpeg") and args.video:
         sys.exit("error: --video needs ffmpeg")
 
-    h.write_inis(rt=args.rt)
-    out_root = h.run_dir("shots-rt" if args.rt else "shots")
+    h.write_inis(rt=args.rt, rt_full=args.rt_full)
+    out_root = h.run_dir(rt_shots(args).name if args.rt else "shots")
     failed = [m for m in maps if not (record(m, args) if args.record else compare(m, out_root, args))]
     log(f"{len(maps) - len(failed)}/{len(maps)} maps passed" + ("" if args.record else f"; run in {out_root}"))
     sys.exit(1 if failed else 0)

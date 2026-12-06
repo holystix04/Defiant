@@ -57,6 +57,8 @@ void UHardwareRenderDevice::StaticConstructor()
 	new(GetClass(),TEXT("MultiSamples"),	RF_Public)UIntProperty ( CPP_PROPERTY(MultiSamples    ), TEXT("Options"), CPF_Config );
 	new(GetClass(),TEXT("Anisotropy"),		RF_Public)UIntProperty ( CPP_PROPERTY(Anisotropy      ), TEXT("Options"), CPF_Config );
 	new(GetClass(),TEXT("RayTracedShadows"),RF_Public)UBoolProperty( CPP_PROPERTY(RayTracedShadows), TEXT("Options"), CPF_Config );
+	new(GetClass(),TEXT("RayTracedAO"),		RF_Public)UBoolProperty( CPP_PROPERTY(RayTracedAO     ), TEXT("Options"), CPF_Config );
+	new(GetClass(),TEXT("RayTracedSoftShadows"),RF_Public)UBoolProperty( CPP_PROPERTY(RayTracedSoftShadows), TEXT("Options"), CPF_Config );
 
 	// Until the ini says otherwise, the Direct3D device's settings in the
 	// retail DS9.ini. Its flips waited for the display's refresh; VSync is
@@ -75,6 +77,8 @@ void UHardwareRenderDevice::StaticConstructor()
 
 	// The original's lighting alone, unless asked for more (PLAN.md M78).
 	RayTracedShadows	= 0;
+	RayTracedAO			= 0;
+	RayTracedSoftShadows = 0;
 	VolumetricLighting	= 1;
 	ShinySurfaces		= 1;
 	Coronas				= 1;
@@ -272,7 +276,7 @@ UBOOL UHardwareRenderDevice::Exec( const TCHAR* Cmd, FOutputDevice& Ar )
 	else if( ParseCommand(&Cmd,TEXT("RTDEBUG")) )
 	{
 		// What ray-traced shadows (PLAN.md M78) see, over the frame.
-		static const TCHAR* Modes[] = { TEXT("OFF"), TEXT("SHADOW"), TEXT("LIGHTS"), TEXT("BVH") };
+		static const TCHAR* Modes[] = { TEXT("OFF"), TEXT("SHADOW"), TEXT("LIGHTS"), TEXT("BVH"), TEXT("AO") };
 		if( !RayTracing )
 		{
 			Ar.Log( TEXT("RTDEBUG: ray-traced shadows are off") );
@@ -286,7 +290,7 @@ UBOOL UHardwareRenderDevice::Exec( const TCHAR* Cmd, FOutputDevice& Ar )
 					Mode = i;
 			if( Mode==INDEX_NONE )
 			{
-				Ar.Log( TEXT("RTDEBUG: OFF; SHADOW for what the shadows take off the light maps; LIGHTS for how many lights a pixel traces; BVH for what the eye's rays hit") );
+				Ar.Log( TEXT("RTDEBUG: OFF; SHADOW for what the shadows take off the light maps; LIGHTS for how many lights a pixel traces; BVH for what the eye's rays hit; AO for the ambient occlusion alone") );
 				return 1;
 			}
 			TraceDebug = Mode;
@@ -488,6 +492,10 @@ void UHardwareRenderDevice::CommitState( UBOOL Lines )
 	if( ShadowData && !Lines )
 	{
 		Flags |= ShadowKind;
+		if( RayTracedAO )
+			Flags |= SCENE_AO;
+		if( RayTracedSoftShadows )
+			Flags |= SCENE_SoftShadows;
 		S.PipelineKey				|= PIPELINE_Traced;
 		S.Constants.TraceData[0]	= (DWORD)ShadowData;
 		S.Constants.TraceData[1]	= (DWORD)(ShadowData >> 32);

@@ -343,6 +343,15 @@ UBOOL UVulkanRenderDevice::CreateDevice()
 			debugf( NAME_Init, TEXT("Vulkan: ray-traced shadows on") );
 		else
 			debugf( NAME_Init, TEXT("Vulkan: no ray-traced shadows (the device lacks %s)"), Missing );
+		if( RayTracing && RayTracedAO )
+			debugf( NAME_Init, TEXT("Vulkan: ray-traced ambient occlusion on") );
+		if( RayTracing && RayTracedSoftShadows )
+			debugf( NAME_Init, TEXT("Vulkan: soft shadows on") );
+	}
+	else if( RayTracedAO || RayTracedSoftShadows )
+	{
+		// They are part of the ray-traced shadows (PLAN.md M79).
+		debugf( NAME_Init, TEXT("Vulkan: RayTracedAO and RayTracedSoftShadows need RayTracedShadows") );
 	}
 
 	FLOAT Priority = 1.f;

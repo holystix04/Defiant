@@ -374,6 +374,7 @@ void UHardwareRenderDevice::StartTraceFrame()
 	Trace.Meshes.Empty( Trace.Meshes.Num() );
 	Trace.Lights.Empty( Trace.Lights.Num() );
 	Trace.LightIndex.Empty();
+	Trace.LightRooms.Empty( Trace.LightRooms.Num() );
 	Trace.SurfTaken = 0;
 	Trace.ActorTaken = 0;
 	Trace.ActorData = 0;
@@ -449,8 +450,49 @@ void UHardwareRenderDevice::TraceScene( FSceneNode* Frame, const FTraceLight* Li
 			appMemcpy( &Trace.Lights(0), Lights, NumLights * sizeof(FTraceLight) );
 		for( INT i=0; i<NumLights; i++ )
 			Trace.LightIndex.Set( Lights[i].Actor, i );
+		if( RayTracedSoftShadows )
+		{
+			Trace.LightRooms.AddZeroed( NumLights );
+			for( INT i=0; i<NumLights; i++ )
+				MeasureLightRoom( Lights[i], Trace.LightRooms(i) );
+		}
 		MakeTraceView( Frame, Trace.View );
 	}
+	unguard;
+}
+
+//
+// The room a light has around it for soft shadows (PLAN.md M79): up to
+// TRACE_LIGHT_SIZE along each axis, less where the Bsp is nearer, with a
+// little to spare, so that no part of the light is in a wall. A light that
+// stays where it was keeps the room it had.
+//
+void UHardwareRenderDevice::MeasureLightRoom( const FTraceLight& Light, FTraceLightRoom& Room )
+{
+	guard(UHardwareRenderDevice::MeasureLightRoom);
+	FTraceLightRoom* Known = Light.Actor ? Trace.RoomCache.Find( Light.Actor ) : NULL;
+	if( Known && Known->Location==Light.Location )
+	{
+		Room = *Known;
+		return;
+	}
+	const FLOAT Spare = 2.f;
+	Room.Location = Light.Location;
+	for( INT Axis=0; Axis<3; Axis++ )
+	{
+		for( INT Side=0; Side<2; Side++ )
+		{
+			FVector Dir( 0.f, 0.f, 0.f );
+			(&Dir.X)[Axis] = Side ? 1.f : -1.f;
+			FLOAT Reach = TRACE_LIGHT_SIZE + Spare;
+			FCheckResult Hit( 1.f );
+			if( Trace.Level && Trace.Level->Model && !Trace.Level->Model->LineCheck( Hit, NULL, Light.Location + Dir * Reach, Light.Location, FVector(0,0,0), 0 ) )
+				Reach *= Hit.Time;
+			(&(Side ? Room.Hi : Room.Lo).X)[Axis] = Clamp( Reach - Spare, 0.f, TRACE_LIGHT_SIZE );
+		}
+	}
+	if( Light.Actor )
+		Trace.RoomCache.Set( Light.Actor, Room );
 	unguard;
 }
 
@@ -528,7 +570,8 @@ QWORD UHardwareRenderDevice::TraceSurfaceShadows( FSceneNode* Frame, FSurfaceInf
 		S.Baked[j]	= SurfLight.Baked;
 		S.NumLights	= Min( S.NumLights+1, TRACE_SURFACE_LIGHTS );
 	}
-	return S.NumLights ? TraceSurfaceData( S ) : 0;
+	// Without lights to trace, ambient occlusion (PLAN.md M79) still wants it.
+	return S.NumLights || RayTracedAO ? TraceSurfaceData( S ) : 0;
 	unguard;
 }
 
@@ -654,7 +697,7 @@ void UHardwareRenderDevice::TraceActor( FSceneNode* Frame, const FTraceActor* Ac
 		Trace.ActorTraced[j] = i;
 		S.NumLights			 = Min( S.NumLights+1, TRACE_ACTOR_LIGHTS );
 	}
-	if( S.NumLights==0 )
+	if( S.NumLights==0 && !RayTracedAO )
 		return;
 
 	// Where it is drawn, and its own instance.
@@ -770,6 +813,7 @@ void UHardwareRenderDevice::TraceLevelGone( ULevel* Level )
 		Trace.Movers.Empty();
 		Trace.Masks.Empty();
 		Trace.MaskIndex.Empty();
+		Trace.RoomCache.Empty();
 		StartTraceFrame();
 		if( RayTracing )
 			ReleaseTraceLevel();

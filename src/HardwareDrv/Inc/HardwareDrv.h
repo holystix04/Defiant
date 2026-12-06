@@ -132,6 +132,8 @@ enum ESceneFlags
 	SCENE_Fog				= 32,
 	SCENE_Shadows			= 64,	// Traced shadows come off the light map: stage 1's texture, or stage 0's without one.
 	SCENE_MeshShadows		= 128,	// Traced shadows come off a mesh's diffuse color.
+	SCENE_AO				= 256,	// With either, traced ambient occlusion darkens it as well (PLAN.md M79).
+	SCENE_SoftShadows		= 512,	// With either, its lights are spheres, and their shadows soft (PLAN.md M79).
 };
 
 // A pipeline key's bit (see UHardwareRenderDevice::PipelineKey) for the
@@ -325,6 +327,20 @@ struct FTraceMesh
 };
 
 //
+// The room a light has around it, when shadows are soft (PLAN.md M79): it
+// is a sphere of TRACE_LIGHT_SIZE, cut off on each axis where the Bsp comes
+// nearer, so that no part of it sits in a wall or a ceiling and shadows
+// what it lights. Lo and Hi are how far it reaches towards -X, -Y, -Z and
+// +X, +Y, +Z from Location, where it was when the room was measured.
+//
+struct FTraceLightRoom
+{
+	FVector	Location;
+	FVector	Lo, Hi;
+};
+#define TRACE_LIGHT_SIZE	24.f
+
+//
 // Where the frame's first master view looks from, for a pass that traces
 // from the eye (RTDEBUG BVH): a pixel's centre on the frame, at (PX, PY) as
 // a shader has it, looks along
@@ -349,6 +365,7 @@ enum ETraceDebug
 	TRACEDEBUG_Shadow,	// The light maps and the meshes' light alone, with what the shadows take off them in red.
 	TRACEDEBUG_Lights,	// How many lights each pixel of a light map or a mesh traces, from none (grey) to four (red).
 	TRACEDEBUG_BVH,		// What the eye's rays hit in the acceleration structures.
+	TRACEDEBUG_AO,		// The ambient occlusion alone, from black (all of it) to white (none).
 };
 
 // The most lights a surface's shadows are traced from: the strongest of its
@@ -410,6 +427,8 @@ struct FTraceScene
 	TArray<FTraceMesh>	Meshes;
 	TArray<FTraceLight>	Lights;
 	TMap<AActor*,INT>	LightIndex;	// Each light's index in Lights, by its actor.
+	TArray<FTraceLightRoom> LightRooms;	// With soft shadows, each light's room, as Lights has them.
+	TMap<AActor*,FTraceLightRoom> RoomCache;	// The rooms measured in the level, by the light's actor.
 	UBOOL				Reported;	// The first frame of the level has been logged.
 
 	// The surface about to be drawn: its light map's lights, as Render gave
@@ -453,6 +472,8 @@ public:
 	INT				MultiSamples;		// Samples a pixel, for smoother edges; 1 draws as the original did.
 	INT				Anisotropy;			// Anisotropic texture filtering up to this; 1 filters as the original did.
 	BITFIELD		RayTracedShadows;	// Shadows traced against the scene, on top of the original lighting (PLAN.md M78).
+	BITFIELD		RayTracedAO;		// With them, ambient occlusion traced as well (PLAN.md M79).
+	BITFIELD		RayTracedSoftShadows;	// With them, soft shadows: each light a small sphere (PLAN.md M79).
 
 	// The window.
 	SDL_Window*		Window;
@@ -558,6 +579,7 @@ public:
 	// UHardwareRenderDevice interface: the scene shadows are traced against
 	// (TraceScene.cpp).
 	void TakeTraceLevel( ULevel* Level );
+	void MeasureLightRoom( const FTraceLight& Light, FTraceLightRoom& Room );
 	void TakeTraceMover( AMover* Mover );
 	INT TraceMask( UTexture* Texture );
 	void PlaceTraceMovers();
