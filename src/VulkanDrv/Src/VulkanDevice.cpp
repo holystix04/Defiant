@@ -494,6 +494,15 @@ UBOOL UVulkanRenderDevice::CreateDevice()
 	if( !Check( vkCreateSampler(Device, &SamplerInfo, NULL, &PresentSampler), TEXT("vkCreateSampler") ) )
 		return 0;
 
+	// What tracing draws and builds with; without it, the frame is drawn
+	// without shadows.
+	if( RayTracing && !CreateTracing() )
+	{
+		debugf( NAME_Init, TEXT("Vulkan: no ray-traced shadows (what they draw with can't be made)") );
+		DestroyTracing();
+		RayTracing = 0;
+	}
+
 	return 1;
 	unguard;
 }
@@ -507,6 +516,7 @@ void UVulkanRenderDevice::StopDevice()
 	if( Device )
 	{
 		WaitIdle();
+		DestroyTracing();
 		ReleaseTextures();
 		DestroySwapchain();
 		DestroyFrameImages();
@@ -1063,6 +1073,8 @@ BYTE* UVulkanRenderDevice::AllocateStream( DWORD Size, DWORD Alignment, VkBuffer
 	VkBufferCreateInfo Info = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
 	Info.size	= Chunk.Size;
 	Info.usage	= VK_BUFFER_USAGE_VERTEX_BUFFER_BIT|VK_BUFFER_USAGE_INDEX_BUFFER_BIT|VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+	if( RayTracing )
+		Info.usage |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT|VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
 	VmaAllocationCreateInfo AllocInfo = {};
 	AllocInfo.usage			= VMA_MEMORY_USAGE_AUTO;
 	AllocInfo.flags			= VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT|VMA_ALLOCATION_CREATE_MAPPED_BIT;
@@ -1072,6 +1084,13 @@ BYTE* UVulkanRenderDevice::AllocateStream( DWORD Size, DWORD Alignment, VkBuffer
 		appErrorf( TEXT("Vulkan: out of memory for a frame") );
 	Chunk.Data	= (BYTE*)Result.pMappedData;
 	Chunk.Used	= Size;
+	if( RayTracing )
+	{
+		// Acceleration structures are built from it by its address.
+		VkBufferDeviceAddressInfo AddressInfo = { VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO };
+		AddressInfo.buffer	= Chunk.Buffer;
+		Chunk.Address		= vkGetBufferDeviceAddress( Device, &AddressInfo );
+	}
 	Buffer		= Chunk.Buffer;
 	Offset		= 0;
 	StreamChunk	= Stream.Num();

@@ -37,6 +37,7 @@ void UHardwareRenderDevice::TakeTraceLevel( ULevel* Level )
 {
 	guard(UHardwareRenderDevice::TakeTraceLevel);
 	Trace.Level = Level;
+	Trace.Serial++;
 	Trace.World.Empty();
 	Trace.Movers.Empty();
 	Trace.Reported = 0;
@@ -225,6 +226,23 @@ void UHardwareRenderDevice::TraceScene( FSceneNode* Frame, const FTraceLight* Li
 		Trace.Lights.Add( NumLights );
 		if( NumLights )
 			appMemcpy( &Trace.Lights(0), Lights, NumLights * sizeof(FTraceLight) );
+
+		// The view, as Render projects with it: a point X, Y, Z ahead of the
+		// eye lands at FX15 + X * Proj.Z/Z across the scene, XB pixels into
+		// the frame, whose pixel centres a shader sees half a pixel on from
+		// the device's vertices (as UHardwareRenderDevice places them).
+		FTraceView& V = Trace.View;
+		V.Origin	= Frame->Coords.Origin;
+		V.XAxis		= FVector(1,0,0).TransformVectorBy( Frame->Uncoords );
+		V.YAxis		= FVector(0,1,0).TransformVectorBy( Frame->Uncoords );
+		V.ZAxis		= FVector(0,0,1).TransformVectorBy( Frame->Uncoords );
+		V.CenterX	= Frame->XB + Frame->FX15;
+		V.CenterY	= Frame->YB + Frame->FY15;
+		V.ProjZ		= Frame->Proj.Z;
+		V.X			= Frame->XB;
+		V.Y			= Frame->YB;
+		V.XL		= Frame->X;
+		V.YL		= Frame->Y;
 	}
 	unguard;
 }
@@ -284,9 +302,12 @@ void UHardwareRenderDevice::TraceLevelGone( ULevel* Level )
 	if( Level==Trace.Level )
 	{
 		Trace.Level = NULL;
+		Trace.Serial++;
 		Trace.World.Empty();
 		Trace.Movers.Empty();
 		StartTraceFrame();
+		if( RayTracing )
+			ReleaseTraceLevel();
 	}
 	unguard;
 }

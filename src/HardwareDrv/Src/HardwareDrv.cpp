@@ -269,6 +269,31 @@ UBOOL UHardwareRenderDevice::Exec( const TCHAR* Cmd, FOutputDevice& Ar )
 			Ar.Logf( i ? TEXT(" %ix%i") : TEXT("%ix%i"), Res(i), Res(i+1) );
 		return 1;
 	}
+	else if( ParseCommand(&Cmd,TEXT("RTDEBUG")) )
+	{
+		// What ray-traced shadows (PLAN.md M78) see, over the frame.
+		static const TCHAR* Modes[] = { TEXT("OFF"), TEXT("BVH") };
+		if( !RayTracing )
+		{
+			Ar.Log( TEXT("RTDEBUG: ray-traced shadows are off") );
+			return 1;
+		}
+		if( *Cmd )
+		{
+			INT Mode = INDEX_NONE;
+			for( INT i=0; i<ARRAY_COUNT(Modes); i++ )
+				if( ParseCommand(&Cmd,Modes[i]) )
+					Mode = i;
+			if( Mode==INDEX_NONE )
+			{
+				Ar.Log( TEXT("RTDEBUG: OFF, or BVH for what the eye's rays hit") );
+				return 1;
+			}
+			TraceDebug = Mode;
+		}
+		Ar.Logf( TEXT("RTDEBUG %s"), Modes[TraceDebug] );
+		return 1;
+	}
 	return 0;
 	unguard;
 }
@@ -298,9 +323,12 @@ void UHardwareRenderDevice::Unlock( UBOOL Blit )
 {
 	guard(UHardwareRenderDevice::Unlock);
 	FlushBatch();
-	InFrame = 0;
 	if( RayTracing )
+	{
 		EndTraceFrame();
+		TraceFrame();
+	}
+	InFrame = 0;
 	EndFrame( Blit );
 	if( HitSize )
 		*HitSize = 0;

@@ -29,6 +29,7 @@ struct FVulkanStreamChunk
 	BYTE*			Data;
 	DWORD			Size;
 	DWORD			Used;
+	VkDeviceAddress	Address;	// The buffer's, when ray tracing builds from it.
 };
 
 //
@@ -42,6 +43,32 @@ struct FVulkanTexture : public FHardwareTexture
 	VkDescriptorSet	Sets[SAMPLER_MAX];		// Made the first time each sampler is used,
 	VkDescriptorPool SetPools[SAMPLER_MAX];	// from these pools.
 	UBOOL			Ready;					// Its layout is for sampling.
+};
+
+//
+// An acceleration structure, in a buffer of its own (PLAN.md M78).
+//
+struct FVulkanAccel
+{
+	VkAccelerationStructureKHR	Handle;
+	VkBuffer					Buffer;
+	VmaAllocation				Allocation;
+	VkDeviceSize				Size;
+	VkDeviceAddress				Address;	// What an instance refers to it by.
+};
+
+//
+// A mesh's bottom level, kept from frame to frame for the same actor's
+// mesh posed again (refitted), until it hasn't been drawn for a while.
+//
+struct FVulkanMeshAccel
+{
+	AActor*			Actor;
+	INT				NumVerts, NumTris;
+	DWORD			IndexCrc;		// Of its triangles' indices: a refit needs the same ones.
+	FVulkanAccel	Accel;
+	INT				Refits;			// Since it was last built.
+	INT				LastFrame;		// The last frame it was drawn in.
 };
 
 /*-----------------------------------------------------------------------------
@@ -112,6 +139,27 @@ class UVulkanRenderDevice : public UHardwareRenderDevice
 	VkDescriptorPool	PresentSetPool;
 	VkPipeline			BoundPipeline;
 
+	// Ray tracing (VulkanTrace.cpp): the acceleration structures, built
+	// from the scene HardwareDrv gathers, and what draws RTDEBUG.
+	VkDeviceSize		ScratchAlignment;
+	INT					TraceSerial;		// Trace.Serial the level's structures were built for.
+	INT					TraceFrameCount;
+	FVulkanAccel		WorldAccel;
+	TArray<FVulkanAccel> MoverAccels;		// One each of Trace.Movers, by index.
+	TArray<FVulkanMeshAccel> MeshAccels;
+	FVulkanAccel		SceneAccel;			// The top level.
+	INT					SceneCapacity;		// Instances it has room for.
+	VkBuffer			ScratchBuffer;
+	VmaAllocation		ScratchAllocation;
+	VkDeviceSize		ScratchSize;
+	VkDeviceAddress		ScratchAddress;
+	VkDescriptorSetLayout TraceSetLayout;
+	VkDescriptorPool	TracePool;
+	VkDescriptorSet		TraceSet;
+	VkPipelineLayout	TraceDebugLayout;
+	VkShaderModule		TraceDebugFrag;
+	VkPipeline			TraceDebugPipeline;
+
 	// Constructors.
 	UVulkanRenderDevice();
 	void StaticConstructor();
@@ -150,8 +198,22 @@ class UVulkanRenderDevice : public UHardwareRenderDevice
 	void BeginUploads();
 	BYTE* AllocateStream( DWORD Size, DWORD Align, VkBuffer& Buffer, DWORD& Offset );
 	void FreeStream();
+	BYTE* AllocateTraceStream( DWORD Size, DWORD Align, VkDeviceAddress& Address );
 	void Barrier( VkCommandBuffer Commands, VkImage Image, VkImageAspectFlags Aspect, VkImageLayout OldLayout, VkImageLayout NewLayout, VkPipelineStageFlags2 SrcStage, VkAccessFlags2 SrcAccess, VkPipelineStageFlags2 DstStage, VkAccessFlags2 DstAccess, INT Levels=1 );
 	UBOOL Check( VkResult Result, const TCHAR* What );
+
+	// UHardwareRenderDevice interface: ray tracing.
+	void TraceFrame();
+	void ReleaseTraceLevel();
+
+	// Ray tracing (VulkanTrace.cpp).
+	UBOOL CreateTracing();
+	void DestroyTracing();
+	void CreateAccel( VkAccelerationStructureTypeKHR Type, VkDeviceSize Size, FVulkanAccel& Accel );
+	void DestroyAccel( FVulkanAccel& Accel );
+	void ReleaseMeshAccels( UBOOL All );
+	void BuildTraceScene();
+	void DrawTraceDebug();
 };
 
 #endif
