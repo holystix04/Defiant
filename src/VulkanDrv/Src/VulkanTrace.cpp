@@ -1,7 +1,8 @@
 /*=============================================================================
-	VulkanTrace.cpp: ray-traced shadows' acceleration structures (PLAN.md
-	M78), built from the scene HardwareDrv gathers (TraceScene.cpp), and
-	RTDEBUG BVH, which shows them.
+	VulkanTrace.cpp: ray-traced shadows (PLAN.md M78): the acceleration
+	structures, built from the scene HardwareDrv gathers (TraceScene.cpp),
+	what the scene's shader needs to trace the shadows on the light maps
+	(SceneTrace.frag), and RTDEBUG BVH, which shows the structures.
 
 	They are built once a frame's drawing is recorded, when the frame's
 	meshes are all known, with commands that the queue runs before the
@@ -16,12 +17,25 @@
 	  - the top level, an instance of each, is built again every frame.
 	One frame is in flight, and it is done by the time the next one's are
 	built, so they are built in place.
+
+	The light maps' draws trace the top level the frame builds, which comes
+	first on the queue. They bind it before it is built, so it is made (with
+	room for the instances the last frame had) before the first of them, and
+	not again in that frame: a frame with more instances than room leaves
+	the last meshes out, and the next one has room for them.
+
+	Each light map drawn with shadows has a record in the frame's memory: the
+	view it is drawn in, to find its pixels in the world, its plane, and its
+	lights, by their index in the frame's lights, which are written once the
+	frame's meshes are known (a light's own actor doesn't shadow it).
 =============================================================================*/
 
 #include "VulkanDrv.h"
 
-// The shader of RTDEBUG's pass (cmake/vulkan.cmake).
+// The shaders: RTDEBUG's pass, and the scene's with shadows
+// (cmake/vulkan.cmake).
 #include "SpvTraceDebugFrag.h"
+#include "SpvSceneTraceFrag.h"
 
 // Instances' masks, by which a ray leaves out a kind: shadow rays from
 // static lights to the Bsp test only movers and meshes, since the light
@@ -64,6 +78,43 @@ struct FTraceDebugConstants
 	FLOAT	InvProjZ;
 	FLOAT	Pad;
 };
+
+// No instance: what a light or a surface that ignores none has.
+#define NO_INSTANCE		0xffffffff
+
+//
+// A light, as SceneTrace.frag reads the frame's (std430).
+//
+struct FVulkanTraceLight
+{
+	FLOAT	Location[4];	// w: its radius.
+	FLOAT	Color[4];		// What UnLight.cpp's palette scales the illumination by.
+	FLOAT	Direction[4];	// Where a spotlight points; w: the sine of its cone's edge, 1 - LightCone/256.
+	DWORD	Effect;			// ELightEffect.
+	DWORD	Ignore;			// The custom index of its own actor's instance, which doesn't shadow it, or NO_INSTANCE.
+	DWORD	Pad[2];
+};
+
+//
+// A light map's shadows, as SceneTrace.frag reads them (std430): the view
+// it is drawn in, its plane, and its lights, which follow it.
+//
+struct FVulkanTraceSurface
+{
+	FLOAT	Origin[4];		// The eye, in world space.
+	FLOAT	XAxis[4];		// The view's right; w: its centre's X on the frame.
+	FLOAT	YAxis[4];		// Its down; w: the centre's Y.
+	FLOAT	ZAxis[4];		// Its ahead; w: 1/Proj.Z.
+	FLOAT	Normal[4];		// The surface's plane.
+	DWORD	Lights[2];		// The frame's lights, by their address.
+	DWORD	Ignore;			// The custom index of the mover it is part of, or NO_INSTANCE.
+	DWORD	NumLights;
+	DWORD	Debug;			// ETraceDebug.
+	DWORD	FrameLights;	// How many lights the frame has.
+	// Then NumLights lights, each its index in the frame's, with the top bit
+	// set if its light map has the Bsp's shadows in it.
+};
+#define TRACE_BAKED		0x80000000
 
 /*-----------------------------------------------------------------------------
 	Helpers.
@@ -181,14 +232,53 @@ static void SetInstance( VkAccelerationStructureInstanceKHR& I, const FVulkanAcc
 	I.accelerationStructureReference	= Accel.Address;
 }
 
+//
+// The top level's one geometry, its instances at InstanceAddress, and the
+// build of it (but where it is built, and its scratch).
+//
+static void TopLevelGeometry( VkDeviceAddress InstanceAddress, VkAccelerationStructureGeometryKHR& Geometry, VkAccelerationStructureBuildGeometryInfoKHR& Info )
+{
+	Geometry = { VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR };
+	Geometry.geometryType = VK_GEOMETRY_TYPE_INSTANCES_KHR;
+	Geometry.geometry.instances.sType				= VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR;
+	Geometry.geometry.instances.data.deviceAddress	= InstanceAddress;
+	Info = { VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR };
+	Info.type			= VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR;
+	Info.flags			= VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR;
+	Info.mode			= VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
+	Info.geometryCount	= 1;
+	Info.pGeometries	= &Geometry;
+}
+
 /*-----------------------------------------------------------------------------
 	Starting and stopping.
 -----------------------------------------------------------------------------*/
 
 //
-// Makes what tracing needs, once the device has started with RayTracing:
-// RTDEBUG's pipeline, and the set it traces the top level with. Returns 0
-// if any of it can't be had.
+// Makes the layout of the set the top level is traced with, which the
+// scene's pipelines have as their third: the top level, for the fragment
+// shaders. Returns 0 if it can't be had.
+//
+UBOOL UVulkanRenderDevice::CreateTraceSetLayout()
+{
+	guard(UVulkanRenderDevice::CreateTraceSetLayout);
+	VkDescriptorSetLayoutBinding Binding = {};
+	Binding.binding			= 0;
+	Binding.descriptorType	= VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
+	Binding.descriptorCount	= 1;
+	Binding.stageFlags		= VK_SHADER_STAGE_FRAGMENT_BIT;
+	VkDescriptorSetLayoutCreateInfo SetLayoutInfo = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
+	SetLayoutInfo.bindingCount	= 1;
+	SetLayoutInfo.pBindings		= &Binding;
+	return Check( vkCreateDescriptorSetLayout(Device, &SetLayoutInfo, NULL, &TraceSetLayout), TEXT("vkCreateDescriptorSetLayout") );
+	unguard;
+}
+
+//
+// Makes what tracing needs, once the device has started with RayTracing and
+// its set's layout (CreateTraceSetLayout): the set it traces the top level
+// with, the scene's shader that traces shadows, and RTDEBUG's pipeline.
+// Returns 0 if any of it can't be had.
 //
 UBOOL UVulkanRenderDevice::CreateTracing()
 {
@@ -200,18 +290,15 @@ UBOOL UVulkanRenderDevice::CreateTracing()
 	ScratchAlignment	= Max<VkDeviceSize>( AccelProps.minAccelerationStructureScratchOffsetAlignment, 1 );
 	TraceSerial			= INDEX_NONE;
 	TraceFrameCount		= 0;
-
-	// The set: the top level, for the fragment shader.
-	VkDescriptorSetLayoutBinding Binding = {};
-	Binding.binding			= 0;
-	Binding.descriptorType	= VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
-	Binding.descriptorCount	= 1;
-	Binding.stageFlags		= VK_SHADER_STAGE_FRAGMENT_BIT;
-	VkDescriptorSetLayoutCreateInfo SetLayoutInfo = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
-	SetLayoutInfo.bindingCount	= 1;
-	SetLayoutInfo.pBindings		= &Binding;
-	if( !Check( vkCreateDescriptorSetLayout(Device, &SetLayoutInfo, NULL, &TraceSetLayout), TEXT("vkCreateDescriptorSetLayout") ) )
+	SceneWanted			= 0;
+	SceneShortLogged	= 0;
+	if( !TraceSetLayout )
 		return 0;
+	SceneTraceFrag = CreateShader( SpvSceneTraceFrag, sizeof(SpvSceneTraceFrag) );
+	if( !SceneTraceFrag )
+		return 0;
+
+	// The set.
 	VkDescriptorPoolSize PoolSize = { VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 1 };
 	VkDescriptorPoolCreateInfo PoolInfo = { VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
 	PoolInfo.maxSets		= 1;
@@ -297,7 +384,9 @@ UBOOL UVulkanRenderDevice::CreateTracing()
 }
 
 //
-// Lets go of everything tracing made. (The device must be idle.)
+// Lets go of everything tracing made, but the layout of its set, which the
+// scene's pipelines have (StopDevice lets it go after them). (The device
+// must be idle.)
 //
 void UVulkanRenderDevice::DestroyTracing()
 {
@@ -315,18 +404,18 @@ void UVulkanRenderDevice::DestroyTracing()
 		vkDestroyPipeline( Device, TraceDebugPipeline, NULL );
 	if( TraceDebugFrag )
 		vkDestroyShaderModule( Device, TraceDebugFrag, NULL );
+	if( SceneTraceFrag )
+		vkDestroyShaderModule( Device, SceneTraceFrag, NULL );
 	if( TraceDebugLayout )
 		vkDestroyPipelineLayout( Device, TraceDebugLayout, NULL );
 	if( TracePool )
 		vkDestroyDescriptorPool( Device, TracePool, NULL );
-	if( TraceSetLayout )
-		vkDestroyDescriptorSetLayout( Device, TraceSetLayout, NULL );
 	TraceDebugPipeline	= VK_NULL_HANDLE;
 	TraceDebugFrag		= VK_NULL_HANDLE;
+	SceneTraceFrag		= VK_NULL_HANDLE;
 	TraceDebugLayout	= VK_NULL_HANDLE;
 	TracePool			= VK_NULL_HANDLE;
 	TraceSet			= VK_NULL_HANDLE;
-	TraceSetLayout		= VK_NULL_HANDLE;
 	unguard;
 }
 
@@ -440,6 +529,38 @@ static void UploadGeometry( UVulkanRenderDevice* RenDev, const FTraceGeometry& G
 }
 
 //
+// Makes the top level again, with room for twice Wanted instances (and at
+// least SCENE_MIN_CAPACITY), if it hasn't room for Wanted; the set that
+// traces it follows. (No frame in flight, nor any draw recorded in this one,
+// may use it.)
+//
+void UVulkanRenderDevice::GrowSceneAccel( INT Wanted )
+{
+	guard(UVulkanRenderDevice::GrowSceneAccel);
+	if( SceneAccel.Handle && Wanted<=SceneCapacity )
+		return;
+	SceneCapacity = Max( SCENE_MIN_CAPACITY, Wanted*2 );
+	VkAccelerationStructureGeometryKHR Geometry;
+	VkAccelerationStructureBuildGeometryInfoKHR Info;
+	TopLevelGeometry( 0, Geometry, Info );
+	VkAccelerationStructureBuildSizesInfoKHR Sizes = { VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR };
+	uint32_t Capacity = SceneCapacity;
+	vkGetAccelerationStructureBuildSizesKHR( Device, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &Info, &Capacity, &Sizes );
+	DestroyAccel( SceneAccel );
+	CreateAccel( VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR, Sizes.accelerationStructureSize, SceneAccel );
+	VkWriteDescriptorSetAccelerationStructureKHR AccelWrite = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR };
+	AccelWrite.accelerationStructureCount	= 1;
+	AccelWrite.pAccelerationStructures		= &SceneAccel.Handle;
+	VkWriteDescriptorSet Write = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
+	Write.pNext				= &AccelWrite;
+	Write.dstSet			= TraceSet;
+	Write.descriptorCount	= 1;
+	Write.descriptorType	= VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
+	vkUpdateDescriptorSets( Device, 1, &Write, 0, NULL );
+	unguard;
+}
+
+//
 // Records the frame's builds, before its drawing: the bottom levels the
 // level, the movers and the meshes need, then the top level.
 //
@@ -546,6 +667,10 @@ void UVulkanRenderDevice::BuildTraceScene()
 		);
 	}
 
+	// The lights the frame's shadows were traced from, now that its meshes
+	// are known.
+	WriteTraceLights();
+
 	// The instances: the Bsp, the movers that are shown, and the meshes.
 	INT MaxInstances = 1 + Trace.Movers.Num() + Trace.Meshes.Num();
 	VkDeviceAddress InstanceAddress;
@@ -559,38 +684,26 @@ void UVulkanRenderDevice::BuildTraceScene()
 	for( INT i=0; i<Trace.Meshes.Num(); i++ )
 		SetInstance( Instances[NumInstances++], MeshAccels(MeshSlots(i)).Accel, TRACEKIND_Mesh, i, TRACEMASK_Mesh, NULL );
 
-	// The top level, made again with more room if it needs it; the set
-	// that traces it follows.
-	VkAccelerationStructureGeometryKHR SceneGeometry = { VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR };
-	SceneGeometry.geometryType = VK_GEOMETRY_TYPE_INSTANCES_KHR;
-	SceneGeometry.geometry.instances.sType				= VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR;
-	SceneGeometry.geometry.instances.data.deviceAddress	= InstanceAddress;
-	VkAccelerationStructureBuildGeometryInfoKHR SceneInfo = { VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR };
-	SceneInfo.type			= VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR;
-	SceneInfo.flags			= VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR;
-	SceneInfo.mode			= VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
-	SceneInfo.geometryCount	= 1;
-	SceneInfo.pGeometries	= &SceneGeometry;
-	if( NumInstances>SceneCapacity || !SceneAccel.Handle )
-		SceneCapacity = Max( SCENE_MIN_CAPACITY, NumInstances*2 );
+	// The top level, made again with more room if it needs it, unless the
+	// frame's draws have bound it already: then the meshes it has no room
+	// for are left out, this frame only.
+	SceneWanted = NumInstances;
+	if( !TraceDrawsStarted )
+		GrowSceneAccel( NumInstances );
+	if( NumInstances>SceneCapacity )
+	{
+		if( !SceneShortLogged )
+			debugf( NAME_Init, TEXT("Vulkan: a frame's acceleration structure had room for %i instances of %i; it has more from the next"), SceneCapacity, NumInstances );
+		SceneShortLogged	= 1;
+		NumInstances		= SceneCapacity;
+	}
+	VkAccelerationStructureGeometryKHR SceneGeometry;
+	VkAccelerationStructureBuildGeometryInfoKHR SceneInfo;
+	TopLevelGeometry( InstanceAddress, SceneGeometry, SceneInfo );
+	SceneInfo.dstAccelerationStructure = SceneAccel.Handle;
 	VkAccelerationStructureBuildSizesInfoKHR SceneSizes = { VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR };
 	uint32_t Capacity = SceneCapacity;
 	vkGetAccelerationStructureBuildSizesKHR( Device, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &SceneInfo, &Capacity, &SceneSizes );
-	if( SceneAccel.Size<SceneSizes.accelerationStructureSize )
-	{
-		DestroyAccel( SceneAccel );
-		CreateAccel( VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR, SceneSizes.accelerationStructureSize, SceneAccel );
-		VkWriteDescriptorSetAccelerationStructureKHR AccelWrite = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR };
-		AccelWrite.accelerationStructureCount	= 1;
-		AccelWrite.pAccelerationStructures		= &SceneAccel.Handle;
-		VkWriteDescriptorSet Write = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
-		Write.pNext				= &AccelWrite;
-		Write.dstSet			= TraceSet;
-		Write.descriptorCount	= 1;
-		Write.descriptorType	= VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
-		vkUpdateDescriptorSets( Device, 1, &Write, 0, NULL );
-	}
-	SceneInfo.dstAccelerationStructure = SceneAccel.Handle;
 
 	// Scratch for every build at once: the bottom levels', then the top's.
 	VkDeviceSize ScratchNeeded = 0;
@@ -637,6 +750,110 @@ void UVulkanRenderDevice::BuildTraceScene()
 	const VkAccelerationStructureBuildRangeInfoKHR* SceneRanges = &SceneRange;
 	vkCmdBuildAccelerationStructuresKHR( UploadCommands, 1, &SceneInfo, &SceneRanges );
 	AccelBarrier( UploadCommands, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR );
+	unguard;
+}
+
+/*-----------------------------------------------------------------------------
+	The light maps' shadows.
+-----------------------------------------------------------------------------*/
+
+//
+// The frame's first draw with shadows is coming: the top level it traces is
+// made now if it must be, with room for the instances the last frame had,
+// and the frame's lights are given their place in its memory. (The last
+// frame is done: Lock waited for it.)
+//
+void UVulkanRenderDevice::StartTraceDraws()
+{
+	guard(UVulkanRenderDevice::StartTraceDraws);
+	GrowSceneAccel( SceneWanted );
+	TraceLights = (FVulkanTraceLight*)AllocateTraceStream( Max(Trace.Lights.Num(),1) * sizeof(FVulkanTraceLight), 16, TraceLightsAddress );
+	TraceDrawsStarted = 1;
+	unguard;
+}
+
+//
+// A light map is about to be drawn with shadows: its record, in the frame's
+// memory, whose address the draws' constants take.
+//
+QWORD UVulkanRenderDevice::TraceSurfaceData( const FTraceSurface& S )
+{
+	guard(UVulkanRenderDevice::TraceSurfaceData);
+	if( !TraceSet || !InFrame )
+		return 0;
+	if( !TraceDrawsStarted )
+		StartTraceDraws();
+
+	VkDeviceAddress Address;
+	DWORD Size = sizeof(FVulkanTraceSurface) + S.NumLights * sizeof(DWORD);
+	FVulkanTraceSurface* R = (FVulkanTraceSurface*)AllocateTraceStream( Size, 16, Address );
+	const FTraceView& V = S.View;
+	const FVector* Vectors[5] = { &V.Origin, &V.XAxis, &V.YAxis, &V.ZAxis, &S.Normal };
+	FLOAT* Out[5] = { R->Origin, R->XAxis, R->YAxis, R->ZAxis, R->Normal };
+	for( INT i=0; i<5; i++ )
+	{
+		Out[i][0] = Vectors[i]->X;
+		Out[i][1] = Vectors[i]->Y;
+		Out[i][2] = Vectors[i]->Z;
+		Out[i][3] = 0.f;
+	}
+	R->XAxis[3]		= V.CenterX;
+	R->YAxis[3]		= V.CenterY;
+	R->ZAxis[3]		= V.ProjZ!=0.f ? 1.f/V.ProjZ : 0.f;
+	R->Lights[0]	= (DWORD)TraceLightsAddress;
+	R->Lights[1]	= (DWORD)(TraceLightsAddress >> 32);
+	R->Ignore		= S.Mover!=INDEX_NONE ? ((DWORD)TRACEKIND_Mover << TRACEKIND_SHIFT) | (DWORD)S.Mover : NO_INSTANCE;
+	R->NumLights	= S.NumLights;
+	R->Debug		= TraceDebug;
+	R->FrameLights	= Trace.Lights.Num();
+	DWORD* Lights = (DWORD*)(R+1);
+	for( INT i=0; i<S.NumLights; i++ )
+		Lights[i] = (DWORD)S.Lights[i] | (S.Baked[i] ? TRACE_BAKED : 0);
+	return Address;
+	unguard;
+}
+
+//
+// The frame's lights, for the light maps' shadows, once its meshes are
+// known: each with what its own actor is in the top level, if it is there,
+// since a light doesn't shadow itself (a lamp in its fitting, a glowing
+// projectile).
+//
+void UVulkanRenderDevice::WriteTraceLights()
+{
+	guard(UVulkanRenderDevice::WriteTraceLights);
+	if( !TraceLights )
+		return;
+	TMap<AActor*,DWORD> Instances;
+	for( INT i=0; i<Trace.Movers.Num(); i++ )
+		if( Trace.Movers(i).Visible )
+			Instances.Set( Trace.Movers(i).Actor, ((DWORD)TRACEKIND_Mover << TRACEKIND_SHIFT) | (DWORD)i );
+	for( INT i=0; i<Trace.Meshes.Num(); i++ )
+		Instances.Set( Trace.Meshes(i).Actor, ((DWORD)TRACEKIND_Mesh << TRACEKIND_SHIFT) | (DWORD)i );
+	for( INT i=0; i<Trace.Lights.Num(); i++ )
+	{
+		const FTraceLight& L = Trace.Lights(i);
+		FVulkanTraceLight& Out = TraceLights[i];
+		appMemzero( &Out, sizeof(Out) );
+
+		// The two that flicker a little do it around this much of their
+		// light (UnLight.cpp's Merge).
+		FLOAT Scale = L.Effect==LE_TorchWaver ? 0.975f : L.Effect==LE_FireWaver ? 0.9f : 1.f;
+		Out.Location[0]		= L.Location.X;
+		Out.Location[1]		= L.Location.Y;
+		Out.Location[2]		= L.Location.Z;
+		Out.Location[3]		= L.Radius;
+		Out.Color[0]		= L.Color.X * Scale;
+		Out.Color[1]		= L.Color.Y * Scale;
+		Out.Color[2]		= L.Color.Z * Scale;
+		Out.Direction[0]	= L.Direction.X;
+		Out.Direction[1]	= L.Direction.Y;
+		Out.Direction[2]	= L.Direction.Z;
+		Out.Direction[3]	= 1.f - L.Cone/256.f;
+		Out.Effect			= L.Effect;
+		DWORD* Own			= Instances.Find( L.Actor );
+		Out.Ignore			= Own ? *Own : NO_INSTANCE;
+	}
 	unguard;
 }
 
@@ -704,6 +921,7 @@ void UVulkanRenderDevice::DrawTraceDebug()
 	vkCmdSetScissor( DrawCommands, 0, 1, &Scissor );
 	BoundPipeline	= TraceDebugPipeline;
 	BatchStateValid	= 0;
+	TraceSetBound	= 0;
 	unguard;
 }
 

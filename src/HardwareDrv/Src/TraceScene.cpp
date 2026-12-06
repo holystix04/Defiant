@@ -11,20 +11,55 @@
 
 	A device that traces builds what its API traces against from this, once
 	a frame is drawn: nothing here depends on the API.
+
+	Before a surface with a light map is drawn, Render gives its light map's
+	lights. The shadows are taken off the light map where it is drawn, from
+	the strongest of those (TRACE_SURFACE_LIGHTS), with the light model of
+	UnLight.cpp, which the device's shader has.
 =============================================================================*/
 
 #include "HardwareDrv.h"
 
-// The flags of a Bsp surface that let light through it.
-#define BSP_SEE_THROUGH		(PF_Invisible | PF_Translucent | PF_Modulated | PF_Portal)
+// The flags of a Bsp surface that let light through it. Masked surfaces
+// (grates, fences) do too, until their texture's holes are tested (PLAN.md
+// M78, step 8): a grate's shadow without its holes is a solid patch of dark.
+#define BSP_SEE_THROUGH		(PF_Invisible | PF_Translucent | PF_Modulated | PF_Portal | PF_Masked)
 
 // A mesh's, which has the game's own translucent styles too (PF_Blended
 // takes PF_CloudWavy's bit, which means that only on the Bsp).
-#define MESH_SEE_THROUGH	(PF_Invisible | PF_Translucent | PF_Modulated | PF_Blended | PF_Subtractive)
+#define MESH_SEE_THROUGH	(PF_Invisible | PF_Translucent | PF_Modulated | PF_Blended | PF_Subtractive | PF_Masked)
 
 // How close the first corner of two meshes of one actor must be for them to
 // be the same mesh, drawn twice (seen in a mirror, say).
 #define SAME_MESH_DISTANCE	0.01f
+
+//
+// Whether a light's effect is one the shadows are traced for: those whose
+// shape stays (UnLight.cpp's spatial_None, Spotlight, NonIncidence, Shell
+// and Cylinder, and the effects that only flicker a little, TorchWaver and
+// FireWaver). The animated ones, which sweep, wave or spin, stay unshadowed
+// (PLAN.md M78).
+//
+static UBOOL TracedEffect( BYTE Effect )
+{
+	switch( Effect )
+	{
+		case LE_None:
+		case LE_TorchWaver:
+		case LE_FireWaver:
+		case LE_CloudCast:
+		case LE_StaticSpot:
+		case LE_Warp:
+		case LE_Spotlight:
+		case LE_NonIncidence:
+		case LE_Shell:
+		case LE_Cylinder:
+		case LE_Unused:
+			return 1;
+		default:
+			return 0;
+	}
+}
 
 /*-----------------------------------------------------------------------------
 	The level.
@@ -177,6 +212,29 @@ void UHardwareRenderDevice::StartTraceFrame()
 	Trace.MeshGeometry.Reset();
 	Trace.Meshes.Empty( Trace.Meshes.Num() );
 	Trace.Lights.Empty( Trace.Lights.Num() );
+	Trace.LightIndex.Empty();
+	Trace.SurfTaken = 0;
+}
+
+//
+// Where a frame looks from, as Render projects with it: a point X, Y, Z
+// ahead of the eye lands at FX15 + X * Proj.Z/Z across the scene, XB pixels
+// into the frame, whose pixel centres a shader sees half a pixel on from the
+// device's vertices (as UHardwareRenderDevice places them).
+//
+void UHardwareRenderDevice::MakeTraceView( FSceneNode* Frame, FTraceView& V )
+{
+	V.Origin	= Frame->Coords.Origin;
+	V.XAxis		= FVector(1,0,0).TransformVectorBy( Frame->Uncoords );
+	V.YAxis		= FVector(0,1,0).TransformVectorBy( Frame->Uncoords );
+	V.ZAxis		= FVector(0,0,1).TransformVectorBy( Frame->Uncoords );
+	V.CenterX	= Frame->XB + Frame->FX15;
+	V.CenterY	= Frame->YB + Frame->FY15;
+	V.ProjZ		= Frame->Proj.Z;
+	V.X			= Frame->XB;
+	V.Y			= Frame->YB;
+	V.XL		= Frame->X;
+	V.YL		= Frame->Y;
 }
 
 //
@@ -226,24 +284,87 @@ void UHardwareRenderDevice::TraceScene( FSceneNode* Frame, const FTraceLight* Li
 		Trace.Lights.Add( NumLights );
 		if( NumLights )
 			appMemcpy( &Trace.Lights(0), Lights, NumLights * sizeof(FTraceLight) );
-
-		// The view, as Render projects with it: a point X, Y, Z ahead of the
-		// eye lands at FX15 + X * Proj.Z/Z across the scene, XB pixels into
-		// the frame, whose pixel centres a shader sees half a pixel on from
-		// the device's vertices (as UHardwareRenderDevice places them).
-		FTraceView& V = Trace.View;
-		V.Origin	= Frame->Coords.Origin;
-		V.XAxis		= FVector(1,0,0).TransformVectorBy( Frame->Uncoords );
-		V.YAxis		= FVector(0,1,0).TransformVectorBy( Frame->Uncoords );
-		V.ZAxis		= FVector(0,0,1).TransformVectorBy( Frame->Uncoords );
-		V.CenterX	= Frame->XB + Frame->FX15;
-		V.CenterY	= Frame->YB + Frame->FY15;
-		V.ProjZ		= Frame->Proj.Z;
-		V.X			= Frame->XB;
-		V.Y			= Frame->YB;
-		V.XL		= Frame->X;
-		V.YL		= Frame->Y;
+		for( INT i=0; i<NumLights; i++ )
+			Trace.LightIndex.Set( Lights[i].Actor, i );
+		MakeTraceView( Frame, Trace.View );
 	}
+	unguard;
+}
+
+//
+// A surface with a light map is about to be drawn: the lights its light map
+// was made with, for the shadows on it (TraceSurfaceShadows).
+//
+void UHardwareRenderDevice::TraceSurface( FSceneNode* Frame, AActor* Owner, const FTraceSurfLight* Lights, INT NumLights )
+{
+	guard(UHardwareRenderDevice::TraceSurface);
+	Trace.SurfTaken = InFrame && Trace.FrameTaken;
+	Trace.SurfOwner = Owner;
+	Trace.SurfLights.Empty( NumLights );
+	if( Trace.SurfTaken && NumLights>0 )
+	{
+		Trace.SurfLights.Add( NumLights );
+		appMemcpy( &Trace.SurfLights(0), Lights, NumLights * sizeof(FTraceSurfLight) );
+	}
+	unguard;
+}
+
+//
+// The shadows on a surface's light map: what the device's shader needs for
+// them, from the lights Render gave for it, or 0 if it has none to trace.
+// The strongest lights on its plane are kept: those that reach it, with an
+// effect that is traced, as bright as their color says at the distance of
+// the plane.
+//
+QWORD UHardwareRenderDevice::TraceSurfaceShadows( FSceneNode* Frame, FSurfaceInfo& Surface, FSurfaceFacet& Facet )
+{
+	guard(UHardwareRenderDevice::TraceSurfaceShadows);
+	UBOOL Taken = Trace.SurfTaken;
+	Trace.SurfTaken = 0;
+	if( !Taken || !InFrame || !Trace.FrameTaken || !Surface.LightMap || (Surface.PolyFlags & PF_FlatShaded) )
+		return 0;
+
+	// The plane, back in world space (Render has put its axes in the
+	// frame's).
+	FTraceSurface S;
+	MakeTraceView( Frame, S.View );
+	FVector Origin	= Facet.MapCoords.Origin.TransformPointBy( Frame->Uncoords );
+	S.Normal		= Facet.MapCoords.ZAxis.TransformVectorBy( Frame->Uncoords ).SafeNormal();
+	S.Mover			= INDEX_NONE;
+	for( INT i=0; i<Trace.Movers.Num() && Trace.SurfOwner; i++ )
+		if( Trace.Movers(i).Actor==Trace.SurfOwner )
+			S.Mover = i;
+
+	// The strongest lights, strongest first.
+	FLOAT Strength[TRACE_SURFACE_LIGHTS];
+	S.NumLights = 0;
+	for( INT i=0; i<Trace.SurfLights.Num(); i++ )
+	{
+		const FTraceSurfLight& SurfLight = Trace.SurfLights(i);
+		INT* Found = Trace.LightIndex.Find( SurfLight.Actor );
+		if( !Found )
+			continue;
+		const FTraceLight& L = Trace.Lights(*Found);
+		FLOAT Bright = Max( L.Color.X, Max(L.Color.Y, L.Color.Z) );
+		FLOAT Dist	 = Abs( (L.Location - Origin) | S.Normal );
+		if( !TracedEffect(L.Effect) || Bright<=0.f || L.Radius<=0.f || (Dist>=L.Radius && L.Effect!=LE_Cylinder) )
+			continue;
+		FLOAT Power = Bright * Max( 1.f - Dist/L.Radius, 0.01f );
+		INT j = Min( S.NumLights, TRACE_SURFACE_LIGHTS-1 );
+		if( S.NumLights==TRACE_SURFACE_LIGHTS && Power<=Strength[j] )
+			continue;
+		for( ; j>0 && Strength[j-1]<Power; j-- )
+		{
+			Strength[j]	= Strength[j-1];
+			S.Lights[j]	= S.Lights[j-1];
+			S.Baked[j]	= S.Baked[j-1];
+		}
+		Strength[j]	= Power;
+		S.Lights[j]	= *Found;
+		S.Baked[j]	= SurfLight.Baked;
+		S.NumLights	= Min( S.NumLights+1, TRACE_SURFACE_LIGHTS );
+	}
+	return S.NumLights ? TraceSurfaceData( S ) : 0;
 	unguard;
 }
 

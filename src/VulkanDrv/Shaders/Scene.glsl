@@ -8,6 +8,7 @@ const uint SCENE_Texture1			= 4u;	// Stage 1 multiplies by its texture.
 const uint SCENE_Specular			= 8u;	// The specular color is added.
 const uint SCENE_AlphaTest			= 16u;	// Alpha must be over a half to draw.
 const uint SCENE_Fog				= 32u;	// Table fog.
+const uint SCENE_Shadows			= 64u;	// Traced shadows come off the light map (SceneTrace.frag only).
 
 layout(push_constant) uniform SceneConstants
 {
@@ -16,4 +17,6 @@ layout(push_constant) uniform SceneConstants
 	float	FogEnd;
 	float	FogScale;		// 1 / (end - start).
 	uint	Flags;
+	uint	Pad;
+	uvec2	TraceData;		// With SCENE_Shadows, the address of the light map's record (SceneTrace.frag).
 } C;

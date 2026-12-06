@@ -76,7 +76,7 @@ void UVulkanRenderDevice::ClearDepth()
 
 //
 // Binds what changed: the pipeline, the depth states, the textures and the
-// constants.
+// constants, and for shadows, what they are traced against.
 //
 void UVulkanRenderDevice::ApplyState( const FHardwareDrawState& S )
 {
@@ -108,6 +108,12 @@ void UVulkanRenderDevice::ApplyState( const FHardwareDrawState& S )
 		for( INT i=0; i<2; i++ )
 			Sets[i] = GetTextureSet( (FVulkanTexture*)S.Textures[i], S.Samplers[i] );
 		vkCmdBindDescriptorSets( DrawCommands, VK_PIPELINE_BIND_POINT_GRAPHICS, SceneLayout, 0, 2, Sets, 0, NULL );
+	}
+	if( (S.PipelineKey & PIPELINE_Traced) && !TraceSetBound )
+	{
+		// The top level the shadows are traced against, once a frame.
+		vkCmdBindDescriptorSets( DrawCommands, VK_PIPELINE_BIND_POINT_GRAPHICS, SceneLayout, 2, 1, &TraceSet, 0, NULL );
+		TraceSetBound = 1;
 	}
 	if( !BatchStateValid || appMemcmp(&S.Constants, &BatchState.Constants, sizeof(S.Constants))!=0 )
 		vkCmdPushConstants( DrawCommands, SceneLayout, VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(S.Constants), &S.Constants );
