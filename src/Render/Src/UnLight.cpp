@@ -1446,6 +1446,7 @@ void FLightManager::SetupForSurf
 	OutLightMap					= &LightMap;
 	SurfTime					= Surf.LightTime;
 	iSurf						= Draw->iSurf;
+	AMover* SurfMover			= Mover;
 
 	// Find the lights.
 	if( !Mover || !Mover->bDynamicLightMover )
@@ -1496,6 +1497,25 @@ void FLightManager::SetupForSurf
 			}
 		}
 		unguard;
+	}
+
+	// A device that traces shadows (PLAN.md M78) takes them off the light
+	// map's lights where something stands in their way: it is told which
+	// lights those are, and which have the Bsp's shadows in the map already.
+	if( Frame->Viewport->RenDev->TracesShadows() )
+	{
+		FTraceSurfLight* Lights = New<FTraceSurfLight>( GMem, LastLight-FirstLight );
+		INT NumLights = 0;
+		for( FLightInfo* Info=FirstLight; Info<LastLight; Info++ )
+		{
+			if( Info->Opt!=ALO_NotLight )
+			{
+				Lights[NumLights].Actor	= Info->Actor;
+				Lights[NumLights].Baked	= Info->ShadowBits!=NULL;
+				NumLights++;
+			}
+		}
+		Frame->Viewport->RenDev->TraceSurface( Frame, SurfMover, Lights, NumLights );
 	}
 
 	// Fog.

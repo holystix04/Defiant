@@ -448,10 +448,18 @@ UBOOL UVulkanRenderDevice::CreateDevice()
 	SetLayoutInfo.pBindings		= &Binding;
 	if( !Check( vkCreateDescriptorSetLayout(Device, &SetLayoutInfo, NULL, &TextureSetLayout), TEXT("vkCreateDescriptorSetLayout") ) )
 		return 0;
-	VkDescriptorSetLayout SetLayouts[2] = { TextureSetLayout, TextureSetLayout };
+
+	// With ray tracing, a third set: the top level the light maps' shadows
+	// are traced against.
+	if( RayTracing && !CreateTraceSetLayout() )
+	{
+		debugf( NAME_Init, TEXT("Vulkan: no ray-traced shadows (what they draw with can't be made)") );
+		RayTracing = 0;
+	}
+	VkDescriptorSetLayout SetLayouts[3] = { TextureSetLayout, TextureSetLayout, TraceSetLayout };
 	VkPushConstantRange SceneRange = { VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(FSceneConstants) };
 	VkPipelineLayoutCreateInfo LayoutInfo = { VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
-	LayoutInfo.setLayoutCount			= 2;
+	LayoutInfo.setLayoutCount			= RayTracing ? 3 : 2;
 	LayoutInfo.pSetLayouts				= SetLayouts;
 	LayoutInfo.pushConstantRangeCount	= 1;
 	LayoutInfo.pPushConstantRanges		= &SceneRange;
@@ -551,6 +559,8 @@ void UVulkanRenderDevice::StopDevice()
 			vkDestroyPipelineLayout( Device, PresentLayout, NULL );
 		if( TextureSetLayout )
 			vkDestroyDescriptorSetLayout( Device, TextureSetLayout, NULL );
+		if( TraceSetLayout )
+			vkDestroyDescriptorSetLayout( Device, TraceSetLayout, NULL );
 		if( AcquireSemaphore )
 			vkDestroySemaphore( Device, AcquireSemaphore, NULL );
 		if( FrameFence )
@@ -569,7 +579,7 @@ void UVulkanRenderDevice::StopDevice()
 	// All of it is gone.
 	Instance = VK_NULL_HANDLE; WindowSurface = VK_NULL_HANDLE; PhysicalDevice = VK_NULL_HANDLE; Device = VK_NULL_HANDLE;
 	Allocator = NULL; CommandPool = VK_NULL_HANDLE; FrameFence = VK_NULL_HANDLE; AcquireSemaphore = VK_NULL_HANDLE;
-	TextureSetLayout = VK_NULL_HANDLE; SceneLayout = VK_NULL_HANDLE; PresentLayout = VK_NULL_HANDLE;
+	TextureSetLayout = VK_NULL_HANDLE; SceneLayout = VK_NULL_HANDLE; PresentLayout = VK_NULL_HANDLE; TraceSetLayout = VK_NULL_HANDLE;
 	SceneVert = SceneFrag = PresentVert = PresentFrag = VK_NULL_HANDLE;
 	for( INT i=0; i<SAMPLER_MAX; i++ )
 		Samplers[i] = VK_NULL_HANDLE;
@@ -821,8 +831,8 @@ void UVulkanRenderDevice::DestroyFrameImages()
 -----------------------------------------------------------------------------*/
 
 //
-// The scene's pipeline for a key (see PipelineKey): its blending, and
-// whether it draws lines.
+// The scene's pipeline for a key (see PipelineKey): its blending, whether
+// it draws lines, and whether it traces shadows.
 //
 VkPipeline UVulkanRenderDevice::GetScenePipeline( DWORD Key )
 {
@@ -851,7 +861,7 @@ VkPipeline UVulkanRenderDevice::GetScenePipeline( DWORD Key )
 	ShaderStages[0].module	= SceneVert;
 	ShaderStages[0].pName		= "main";
 	ShaderStages[1].stage		= VK_SHADER_STAGE_FRAGMENT_BIT;
-	ShaderStages[1].module	= SceneFrag;
+	ShaderStages[1].module	= (Key & PIPELINE_Traced) && SceneTraceFrag ? SceneTraceFrag : SceneFrag;
 	ShaderStages[1].pName		= "main";
 
 	VkVertexInputBindingDescription VertexBinding = { 0, sizeof(FHardwareVertex), VK_VERTEX_INPUT_RATE_VERTEX };
@@ -1077,7 +1087,7 @@ BYTE* UVulkanRenderDevice::AllocateStream( DWORD Size, DWORD Alignment, VkBuffer
 	Info.size	= Chunk.Size;
 	Info.usage	= VK_BUFFER_USAGE_VERTEX_BUFFER_BIT|VK_BUFFER_USAGE_INDEX_BUFFER_BIT|VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
 	if( RayTracing )
-		Info.usage |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT|VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
+		Info.usage |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT|VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR|VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
 	VmaAllocationCreateInfo AllocInfo = {};
 	AllocInfo.usage			= VMA_MEMORY_USAGE_AUTO;
 	AllocInfo.flags			= VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT|VMA_ALLOCATION_CREATE_MAPPED_BIT;
@@ -1089,7 +1099,8 @@ BYTE* UVulkanRenderDevice::AllocateStream( DWORD Size, DWORD Alignment, VkBuffer
 	Chunk.Used	= Size;
 	if( RayTracing )
 	{
-		// Acceleration structures are built from it by its address.
+		// Acceleration structures are built from it by its address, and the
+		// shaders that trace find their records in it by theirs.
 		VkBufferDeviceAddressInfo AddressInfo = { VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO };
 		AddressInfo.buffer	= Chunk.Buffer;
 		Chunk.Address		= vkGetBufferDeviceAddress( Device, &AddressInfo );
@@ -1344,6 +1355,12 @@ void UVulkanRenderDevice::BeginFrame( FPlane ScreenClear )
 	vkCmdSetViewport( DrawCommands, 0, 1, &View );
 	vkCmdSetScissor( DrawCommands, 0, 1, &Scissor );
 	BoundPipeline	= VK_NULL_HANDLE;
+
+	// No draw has traced shadows yet.
+	TraceDrawsStarted	= 0;
+	TraceSetBound		= 0;
+	TraceLights			= NULL;
+	TraceLightsAddress	= 0;
 	unguard;
 }
 

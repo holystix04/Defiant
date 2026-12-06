@@ -149,6 +149,8 @@ class UVulkanRenderDevice : public UHardwareRenderDevice
 	TArray<FVulkanMeshAccel> MeshAccels;
 	FVulkanAccel		SceneAccel;			// The top level.
 	INT					SceneCapacity;		// Instances it has room for.
+	INT					SceneWanted;		// Instances the last frame had, or would have had.
+	UBOOL				SceneShortLogged;	// A frame had more instances than room, and it was logged.
 	VkBuffer			ScratchBuffer;
 	VmaAllocation		ScratchAllocation;
 	VkDeviceSize		ScratchSize;
@@ -159,6 +161,16 @@ class UVulkanRenderDevice : public UHardwareRenderDevice
 	VkPipelineLayout	TraceDebugLayout;
 	VkShaderModule		TraceDebugFrag;
 	VkPipeline			TraceDebugPipeline;
+	VkShaderModule		SceneTraceFrag;		// The scene's fragment shader for light maps with shadows.
+
+	// The frame's draws that trace shadows: whether they have started (and
+	// with them, the top level they trace may no longer be made again this
+	// frame), whether its set is bound, and the frame's lights, in its
+	// memory, written once the frame's meshes are known.
+	UBOOL				TraceDrawsStarted;
+	UBOOL				TraceSetBound;
+	struct FVulkanTraceLight* TraceLights;
+	VkDeviceAddress		TraceLightsAddress;
 
 	// Constructors.
 	UVulkanRenderDevice();
@@ -205,10 +217,15 @@ class UVulkanRenderDevice : public UHardwareRenderDevice
 	// UHardwareRenderDevice interface: ray tracing.
 	void TraceFrame();
 	void ReleaseTraceLevel();
+	QWORD TraceSurfaceData( const FTraceSurface& Surface );
 
 	// Ray tracing (VulkanTrace.cpp).
+	UBOOL CreateTraceSetLayout();
 	UBOOL CreateTracing();
 	void DestroyTracing();
+	void GrowSceneAccel( INT Wanted );
+	void StartTraceDraws();
+	void WriteTraceLights();
 	void CreateAccel( VkAccelerationStructureTypeKHR Type, VkDeviceSize Size, FVulkanAccel& Accel );
 	void DestroyAccel( FVulkanAccel& Accel );
 	void ReleaseMeshAccels( UBOOL All );

@@ -71,6 +71,17 @@ struct FTraceLight
 };
 
 //
+// A light of the surface about to be drawn, as its light map has it. A
+// light with shadow bits had the Bsp's shadows baked into the map; the
+// others (moving lights, and a mover's static ones) light it without any.
+//
+struct FTraceSurfLight
+{
+	AActor*	Actor;
+	UBOOL	Baked;		// The light map holds the Bsp's shadows in its light.
+};
+
+//
 // A mesh's triangle, by its vertices, with the flags it is drawn with.
 //
 struct FTraceTri
@@ -150,10 +161,13 @@ class ENGINE_API URenderDevice : public USubsystem
 	// TraceScene comes before each master frame is drawn, with the level's
 	// lights as they are in it. TraceMesh comes with each mesh drawn in the
 	// level, once Render has posed it: its vertices and the triangles they
-	// make. TraceLevelGone comes as a level is destroyed (ULevel::Destroy),
-	// to every device, whether it traces or not.
+	// make. TraceSurface comes before a surface with a light map is drawn
+	// (DrawComplexSurface), with the lights its light map was made with, and
+	// the mover it belongs to, if any. TraceLevelGone comes as a level is
+	// destroyed (ULevel::Destroy), to every device, whether it traces or not.
 	virtual UBOOL TracesShadows() { return 0; }
 	virtual void TraceScene( FSceneNode* Frame, const FTraceLight* Lights, INT NumLights ) {}
+	virtual void TraceSurface( FSceneNode* Frame, AActor* Owner, const FTraceSurfLight* Lights, INT NumLights ) {}
 	virtual void TraceMesh( FSceneNode* Frame, AActor* Owner, const FVector* Verts, INT NumVerts, const FTraceTri* Tris, INT NumTris ) {}
 	virtual void TraceLevelGone( ULevel* Level ) {}
 };

@@ -5,6 +5,7 @@
     tools/check --smoke               ... and the run-time gates on one build:
                                       smoke, screenshot and replay tests
     tools/check --smoke --build x64   ... on another build (see below)
+    tools/check --smoke --rt          ... and the screenshots with ray-traced shadows
     tools/check --only x64-gcc        just this build (repeatable)
     tools/check --update-warnings     take the builds' warnings as the new baselines
 
@@ -30,6 +31,9 @@
    from the phase 1 build (but two cameras, which the 64-bit builds have
    their own pictures of), the replays from phase 5's (PLAN.md M60, M63);
    a gate with no references fails and says how to take them.
+4. With --rt as well, the screenshot test with ray-traced shadows on
+   (tools/screenshot_test --rt), against harness/shots-rt/: every PR that
+   touches the ray tracing runs it (PLAN.md M78).
 """
 
 from __future__ import annotations
@@ -139,12 +143,15 @@ def write_baseline(name: str, warnings: set[str]) -> None:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--smoke", action="store_true", help="also run the gates that run the game")
+    ap.add_argument("--rt", action="store_true", help="with --smoke, also the screenshots with ray-traced shadows")
     ap.add_argument("--update-warnings", action="store_true", help="take the builds' warnings as the baselines")
     ap.add_argument("--build", default=DEFAULT_BUILD, choices=BUILDS + list(ALIASES),
                     help=f"the build --smoke runs (default {DEFAULT_BUILD})")
     ap.add_argument("--only", action="append", choices=BUILDS + list(ALIASES),
                     help="check only this build (repeatable); the default is every build")
     args = ap.parse_args()
+    if args.rt and not args.smoke:
+        ap.error("--rt goes with --smoke")
     args.build = ALIASES.get(args.build, args.build)
     failures = []
 
@@ -202,6 +209,13 @@ def main() -> None:
             failures.append("no replay sessions; make them with tools/replay_test record or script")
         elif not run(TOOLS / "replay_test"):
             failures.append("the replay test (tools/replay_test)")
+
+        if args.rt:
+            step("screenshot test with ray-traced shadows")
+            if not any(harness.SHOTS_RT.glob("*/*.png")):
+                failures.append("no ray-traced screenshot references; take them with tools/screenshot_test --rt --record")
+            elif not run(TOOLS / "screenshot_test", "--rt"):
+                failures.append("the screenshot test with ray-traced shadows (tools/screenshot_test --rt)")
 
     for f in failures:
         print(f"check: FAILED: {f}")

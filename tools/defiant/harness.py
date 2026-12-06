@@ -12,6 +12,7 @@ Everything a test writes is derived from the game, so it all stays in
 
   shots/<map>/          screenshot references: cameras.txt and one PNG a camera,
                         with brightened copies to look at in view/
+  shots-rt/<map>/       the same cameras with ray-traced shadows (PLAN.md M78)
   replays/<name>/       replay references: input.txt, map.txt, state.txt.gz
   runs/<timestamp>/     each test run's output
 """
@@ -97,6 +98,14 @@ SHOTS_X64 = ROOT / "shots-x64"
 def shots_override_dir() -> Path | None:
     """Where the test copy's executable has its own screenshots, if anywhere."""
     return SHOTS_X64 if exe_machine(game_exe()) in (0x8664, ELF_X86_64) else None
+
+
+# The cameras with ray-traced shadows on (PLAN.md M78): pictures our own
+# build took, on lavapipe, reviewed by eye, since the original has none.
+SHOTS_RT = ROOT / "shots-rt"
+
+# What the device logs when it traces shadows.
+RAY_TRACING_ON = "Vulkan: ray-traced shadows on"
 
 INI = "Harness.ini"
 USER_INI = "HarnessUser.ini"
@@ -196,11 +205,15 @@ def edit_ini(text: str, changes: dict[str, dict[str, str]]) -> str:
     return "\r\n".join(out) + "\r\n"
 
 
-def write_inis() -> None:
-    """Make Harness.ini and HarnessUser.ini afresh from the copy's own."""
+def write_inis(rt: bool = False) -> None:
+    """Make Harness.ini and HarnessUser.ini afresh from the copy's own;
+    with rt, with ray-traced shadows on."""
     sysdir = system_dir()
     ds9 = (sysdir / "DS9.ini").read_text(encoding="latin-1")
-    (sysdir / INI).write_text(edit_ini(ds9, INI_CHANGES), encoding="latin-1", newline="")
+    changes = {section: dict(keys) for section, keys in INI_CHANGES.items()}
+    if rt:
+        changes["VulkanDrv.VulkanRenderDevice"]["RayTracedShadows"] = "True"
+    (sysdir / INI).write_text(edit_ini(ds9, changes), encoding="latin-1", newline="")
     shutil.copyfile(sysdir / "User.ini", sysdir / USER_INI)
 
 

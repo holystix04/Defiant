@@ -127,7 +127,12 @@ enum ESceneFlags
 	SCENE_Specular			= 8,
 	SCENE_AlphaTest			= 16,
 	SCENE_Fog				= 32,
+	SCENE_Shadows			= 64,	// Traced shadows come off the light map: stage 1's texture, or stage 0's without one.
 };
+
+// A pipeline key's bit (see UHardwareRenderDevice::PipelineKey) for the
+// draws that trace shadows, whose shader traces rays (PLAN.md M78).
+#define PIPELINE_Traced		0x100
 
 //
 // The scene shaders' constants (VulkanDrv's Scene.glsl, D3D12Drv's
@@ -140,7 +145,8 @@ struct FSceneConstants
 	FLOAT	FogEnd;
 	FLOAT	FogScale;
 	DWORD	Flags;
-	DWORD	Pad[3];
+	DWORD	Pad;
+	DWORD	TraceData[2];	// With SCENE_Shadows, where the device finds what the shadows need (VulkanDrv: its address).
 };
 
 // The samplers: filtering, and whether the mipmaps are used.
@@ -289,7 +295,27 @@ struct FTraceView
 enum ETraceDebug
 {
 	TRACEDEBUG_Off,
+	TRACEDEBUG_Shadow,	// The light maps alone, with what the shadows take off them in red.
+	TRACEDEBUG_Lights,	// How many lights each pixel of a light map traces, from none (grey) to four (red).
 	TRACEDEBUG_BVH,		// What the eye's rays hit in the acceleration structures.
+};
+
+// The most lights a surface's shadows are traced from: the strongest of its
+// light map's. Each pixel traces the four strongest of these where it is.
+#define TRACE_SURFACE_LIGHTS	16
+
+//
+// What the shadows on a surface's light map need: where the surface is, and
+// the lights they are traced from.
+//
+struct FTraceSurface
+{
+	FTraceView	View;		// The frame it is drawn in, to find each pixel in the world.
+	FVector		Normal;		// Its plane's, in world space.
+	INT			Mover;		// The mover it is part of, by its index in Movers, or INDEX_NONE; a mover doesn't shadow itself.
+	INT			NumLights;
+	INT			Lights[TRACE_SURFACE_LIGHTS];	// By their index in the frame's Lights.
+	UBOOL		Baked[TRACE_SURFACE_LIGHTS];	// The light map has the Bsp's shadows in this light.
 };
 
 //
@@ -309,7 +335,14 @@ struct FTraceScene
 	FTraceGeometry		MeshGeometry;
 	TArray<FTraceMesh>	Meshes;
 	TArray<FTraceLight>	Lights;
+	TMap<AActor*,INT>	LightIndex;	// Each light's index in Lights, by its actor.
 	UBOOL				Reported;	// The first frame of the level has been logged.
+
+	// The surface about to be drawn: its light map's lights, as Render gave
+	// them (TraceSurface), and the mover it is part of.
+	UBOOL				SurfTaken;
+	AActor*				SurfOwner;
+	TArray<FTraceSurfLight> SurfLights;
 };
 
 /*-----------------------------------------------------------------------------
@@ -385,6 +418,7 @@ public:
 	// What shadows are traced against, while RayTracing.
 	FTraceScene		Trace;
 	BYTE			TraceDebug;			// ETraceDebug, from the RTDEBUG command.
+	QWORD			ShadowData;			// What the device gave for the shadows of the light map being drawn, or 0.
 
 	// Constructors.
 	void StaticConstructor();
@@ -419,6 +453,7 @@ public:
 	void PrecacheTexture( FTextureInfo& Info, DWORD PolyFlags );
 	UBOOL TracesShadows();
 	void TraceScene( FSceneNode* Frame, const FTraceLight* Lights, INT NumLights );
+	void TraceSurface( FSceneNode* Frame, AActor* Owner, const FTraceSurfLight* Lights, INT NumLights );
 	void TraceMesh( FSceneNode* Frame, AActor* Owner, const FVector* Verts, INT NumVerts, const FTraceTri* Tris, INT NumTris );
 	void TraceLevelGone( ULevel* Level );
 
@@ -440,6 +475,8 @@ public:
 	void PlaceTraceMovers();
 	void StartTraceFrame();
 	void EndTraceFrame();
+	void MakeTraceView( FSceneNode* Frame, FTraceView& View );
+	QWORD TraceSurfaceShadows( FSceneNode* Frame, FSurfaceInfo& Surface, FSurfaceFacet& Facet );
 
 	// UHardwareRenderDevice interface: what a device that traces shadows
 	// does with its API. Only a device that sets RayTracing is asked.
@@ -451,6 +488,11 @@ public:
 
 	// What was built from the level is no longer needed: the level is gone.
 	virtual void ReleaseTraceLevel() {}
+
+	// A surface's light map is about to be drawn with shadows: what the
+	// draws' shaders need is put where they find it, and FSceneConstants'
+	// TraceData says where. Returns that, or 0 for no shadows.
+	virtual QWORD TraceSurfaceData( const FTraceSurface& Surface ) { return 0; }
 
 	// UHardwareRenderDevice interface: what each device does with its API.
 

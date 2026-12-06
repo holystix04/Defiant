@@ -272,7 +272,7 @@ UBOOL UHardwareRenderDevice::Exec( const TCHAR* Cmd, FOutputDevice& Ar )
 	else if( ParseCommand(&Cmd,TEXT("RTDEBUG")) )
 	{
 		// What ray-traced shadows (PLAN.md M78) see, over the frame.
-		static const TCHAR* Modes[] = { TEXT("OFF"), TEXT("BVH") };
+		static const TCHAR* Modes[] = { TEXT("OFF"), TEXT("SHADOW"), TEXT("LIGHTS"), TEXT("BVH") };
 		if( !RayTracing )
 		{
 			Ar.Log( TEXT("RTDEBUG: ray-traced shadows are off") );
@@ -286,7 +286,7 @@ UBOOL UHardwareRenderDevice::Exec( const TCHAR* Cmd, FOutputDevice& Ar )
 					Mode = i;
 			if( Mode==INDEX_NONE )
 			{
-				Ar.Log( TEXT("RTDEBUG: OFF, or BVH for what the eye's rays hit") );
+				Ar.Log( TEXT("RTDEBUG: OFF; SHADOW for what the shadows take off the light maps; LIGHTS for how many lights a pixel traces; BVH for what the eye's rays hit") );
 				return 1;
 			}
 			TraceDebug = Mode;
@@ -311,6 +311,7 @@ void UHardwareRenderDevice::Lock( FPlane InFlashScale, FPlane InFlashFog, FPlane
 	HitData		= InHitData;
 	HitSize		= InHitSize;
 	StatSurfs = StatPolys = StatTiles = StatBatches = StatUploads = 0;
+	ShadowData = 0;
 	if( RayTracing )
 		StartTraceFrame();
 	BeginFrame( ScreenClear );
@@ -481,6 +482,15 @@ void UHardwareRenderDevice::CommitState( UBOOL Lines )
 	}
 	S.Constants.ScreenScale[0]	= 2.f / FrameX;
 	S.Constants.ScreenScale[1]	= 2.f / FrameY;
+
+	// A light map's traced shadows (PLAN.md M78), with a shader that traces.
+	if( ShadowData && !Lines )
+	{
+		Flags |= SCENE_Shadows;
+		S.PipelineKey				|= PIPELINE_Traced;
+		S.Constants.TraceData[0]	= (DWORD)ShadowData;
+		S.Constants.TraceData[1]	= (DWORD)(ShadowData >> 32);
+	}
 	S.Constants.Flags			= Flags;
 
 	// What changed.
@@ -587,6 +597,10 @@ void UHardwareRenderDevice::DrawComplexSurface( FSceneNode* Frame, FSurfaceInfo&
 	if( SurfaceVerts.Num()<VertexCount )
 		SurfaceVerts.Add( VertexCount - SurfaceVerts.Num() );
 
+	// The shadows traced on its light map (PLAN.md M78), if Render gave its
+	// lights.
+	QWORD Shadows = RayTracing ? TraceSurfaceShadows( Frame, Surface, Facet ) : 0;
+
 	if( UseMultitexture && Surface.LightMap!=NULL && Surface.MacroTexture==NULL )
 	{
 		// The texture and its light map in one pass. PF_Memorized stands
@@ -595,6 +609,7 @@ void UHardwareRenderDevice::DrawComplexSurface( FSceneNode* Frame, FSurfaceInfo&
 		SetTexture( 1, *Surface.LightMap, 0, 0 );
 		SetBlending( Surface.PolyFlags|PF_Memorized );
 		DWORD Clr = FColor(Stages[0].MaxColor * Stages[1].MaxColor).TrueColor() | 0xff000000;
+		ShadowData = Shadows;
 		INT n=0;
 		for( FSavedPoly* Poly=Facet.Polys; Poly; Poly=Poly->Next )
 		{
@@ -618,6 +633,7 @@ void UHardwareRenderDevice::DrawComplexSurface( FSceneNode* Frame, FSurfaceInfo&
 			}
 			StatPolys++;
 		}
+		ShadowData = 0;
 
 		// Masked textures: the later passes only where the first drew.
 		if( Surface.PolyFlags & PF_Masked )
@@ -669,6 +685,7 @@ void UHardwareRenderDevice::DrawComplexSurface( FSceneNode* Frame, FSurfaceInfo&
 			SetBlending( PF_Modulated );
 			SetTexture( 0, *Info, 0, 0 );
 			DWORD PassClr = UpdateModulation( ModulateThings, FinalColor, Stages[0].MaxColor );
+			ShadowData = Pass==1 ? Shadows : 0;
 			n = 0;
 			for( FSavedPoly* Poly=Facet.Polys; Poly; Poly=Poly->Next )
 			{
@@ -686,6 +703,7 @@ void UHardwareRenderDevice::DrawComplexSurface( FSceneNode* Frame, FSurfaceInfo&
 				}
 				StatPolys++;
 			}
+			ShadowData = 0;
 		}
 	}
 

@@ -494,16 +494,21 @@ With `RayTracedShadows` on, the first two cast shadows, and meshes are shadowed 
   - Each pixel already has every light's full contribution, in its light map or its vertex colour.
   - The shader computes the contribution of the surface's or actor's **4 strongest lights** without occlusion. It uses `UnLight.cpp`'s falloff and spatial functions, with each light's colour for the frame from the CPU, so `LightType`'s flicker and pulse come along.
   - It traces **one hard shadow ray per light** (UE1's lights are points), and subtracts what is blocked, clamped at 0.
+  - A light map's lights are the ones `UnLight.cpp` made it with; the device keeps the 16 strongest on the surface's plane, and each pixel picks its 4 from those.
+  - **Where the light map has less than the lights add up to**, only what is blocked beyond that shortfall comes off. That covers the light map's channels stopping at 127 where bright lights overlap, and light the map lacks for reasons the shader doesn't know.
   - **Shape effects** (None, Spotlight, StaticSpot, Cylinder, NonIncidence, Unidirectional, Shell and the like) are ported. **Animated ones** (Disco, Searchlight, Rotor, Interference, Shock, WateryShimmer and the like) stay unshadowed.
 - **What blocks light.**
-  - Rays from **static lights to BSP** test only actors and movers, since the baked shadow bits already cover the world. All other rays test everything.
+  - Rays from **static lights to BSP** test only actors and movers, since the baked shadow bits already cover the world. Where the BSP does stand between such a light and the pixel, the light map has none of that light, so nothing comes off, and the light doesn't count towards what the light map should have. All other rays test everything.
+  - A light's own actor doesn't shadow it, nor does a mover shadow its own surfaces.
   - Solid BSP, movers and meshes block light. **Masked surfaces are alpha-tested.** Translucent, modulated and invisible surfaces don't block light.
+  - Until masked surfaces are alpha-tested (step 8), they let light through, since a grate's shadow without its holes is a solid patch of dark.
 - **Where the scene comes from.** The device sees only clipped polygons in camera space, so `URenderDevice` gains optional hooks beside `SetSceneNode`:
   - the level's BSP and movers when a level loads;
   - each frame, the meshes Render has already animated (turned back into world space with `Frame->Uncoords`) and the lights.
-  - Render calls them only when the device has ray tracing on: `TraceScene` before each master frame, with the lights, and `TraceMesh` with each mesh it draws in the level (not those `DrawActor` draws on their own, such as the weapon in the view). `ULevel::Destroy` tells every device the level is gone (`TraceLevelGone`), since the next level may load at the same address. They add no data, so no layout script sees changes.
+  - Render calls them only when the device has ray tracing on: `TraceScene` before each master frame, with the lights; `TraceMesh` with each mesh it draws in the level (not those `DrawActor` draws on their own, such as the weapon in the view); and `TraceSurface` before each surface with a light map, with the lights the map was made with, which of them have baked shadow bits, and the mover it belongs to. `ULevel::Destroy` tells every device the level is gone (`TraceLevelGone`), since the next level may load at the same address. They add no data, so no layout script sees changes.
   - Only what stops light is kept: translucent, modulated and invisible surfaces, and the portals between zones, are left out.
   - HardwareDrv gathers the scene, independent of the API, and VulkanDrv builds the acceleration structures (the world's at load, the meshes' refitted, the top level rebuilt each frame) and traces with inline ray queries.
+  - The light maps' draws bind the top level before the frame builds it, so it is made, with room for the last frame's instances, before the frame's first traced draw. A frame with more instances than that leaves its last meshes out, and the next frame has room for them.
   - Mirrors, warp zones and the sky zone need nothing of their own: every frame traces in world space against one level.
 - **What Render changes, only with the setting on.** The meshes' `LineCheck` visibility is skipped, since subtraction can't restore light that was never added. The projected blob shadows (`bActorShadows`, `FindBrightest`) aren't drawn.
 
@@ -532,7 +537,7 @@ With `RayTracedShadows` on, the first two cast shadows, and meshes are shadowed 
   - Every PR from step 5 on is played there before it merges, with the setting on and off.
   - The frame rate is measured there, and the 60 fps target for the RTX 2060 class is scaled from it.
 
-**Known limit.** Light maps reach the device as 7-bit values clamped at 127. Where bright lights overlap, the baked sum is already clamped, so subtracting one light's share darkens too little and the shadow is weak. Unclamped light maps for ray tracing would fix it, if the `shots-rt` review shows weak shadows in bright areas.
+**Known limit.** Light maps reach the device as 7-bit values clamped at 127. Where bright lights overlap, the baked sum is already clamped, and only what is blocked beyond the clamped part comes off (above), so a shadow there is weaker than an unclamped sum would give. Unclamped light maps for ray tracing would fix it, if the `shots-rt` review shows weak shadows in bright areas.
 
 **PRs, in order:**
 1. The harness runs Vulkan on lavapipe, or stops.
