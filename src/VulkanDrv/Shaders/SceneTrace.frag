@@ -4,18 +4,27 @@
 #extension GL_EXT_buffer_reference : require
 #extension GL_EXT_buffer_reference_uvec2 : require
 //
-// SceneTrace.frag: Scene.frag for a light map drawn with ray-traced shadows
-// (PLAN.md M78). The light map already has every light's full share. The
-// four strongest of its lights at each pixel are worked out again, as
-// UnLight.cpp lights a surface, a ray is traced to each, and the share of
-// those that something stands in front of is taken off, down to nothing,
-// less however much the light map falls short of what its lights add up to.
+// SceneTrace.frag: Scene.frag for a light map or a mesh drawn with
+// ray-traced shadows (PLAN.md M78). The light map already has every light's
+// full share. The four strongest of its lights at each pixel are worked out
+// again, as UnLight.cpp lights a surface, a ray is traced to each, and the
+// share of those that something stands in front of is taken off, down to
+// nothing, less however much the light map falls short of what its lights
+// add up to.
 //
 // A light whose light map has its shadow bits already holds the Bsp's
 // shadows: where the Bsp stands in its way, the light map has none of it to
 // take off, and elsewhere its ray tests only movers and meshes. A light
 // without them (one that moves) shines through walls in the original, and
 // its ray tests everything.
+//
+// A mesh's diffuse color is lit at its corners. Their vertices have the
+// shares of its four strongest lights in that color, which the device works
+// out as UnLight.cpp lights a mesh's point, and how far the color falls
+// short of what all its lights add up to, less the lights hidden from the
+// mesh's centre that aren't among the four, which come off whatever. Each
+// pixel traces a ray to each of the four, against everything but the mesh
+// itself, and takes off the shares of those blocked beyond that shortfall.
 //
 
 #include "Scene.glsl"
@@ -64,6 +73,26 @@ const uint Baked = 0x80000000u;
 
 // The most lights a surface has (HardwareDrv.h, TRACE_SURFACE_LIGHTS).
 const uint MaxSurfaceLights = 16u;
+
+// A mesh being drawn (VulkanTrace.cpp, FVulkanTraceMesh).
+layout(buffer_reference, std430, buffer_reference_align=16) readonly buffer FTraceMesh
+{
+	vec4			Origin;		// The eye.
+	vec4			XAxis;		// The view's right; w: its centre's X on the frame.
+	vec4			YAxis;		// Its down; w: the centre's Y.
+	vec4			ZAxis;		// Ahead; w: 1/Proj.Z.
+	vec4			Color[4];	// What each light's share scales, as the diffuse color has it.
+	FTraceLights	Lights;
+	uint			Ignore;		// The mesh's own instance, which doesn't shadow it.
+	uint			NumLights;
+	uint			Debug;		// ETraceDebug.
+	uint			FrameLights;	// How many Lights has.
+	uint			Pad0, Pad1;
+	uint			Light[4];	// Each light's index in Lights.
+};
+
+// The most lights a mesh has (HardwareDrv.h, TRACE_ACTOR_LIGHTS).
+const uint MaxActorLights = 4u;
 
 // RTDEBUG's views (HardwareDrv.h, ETraceDebug).
 const uint DebugShadow	= 1u;
@@ -161,6 +190,47 @@ bool Blocked( vec3 Start, vec3 Dir, float Far, uint Mask, uint Ignore, uint Also
 }
 
 //
+// The pixel in the world, as a view with these axes sees it, and Z, its
+// distance ahead: its depth is 1/W, and across the view it is as far from
+// the centre as the projection put it.
+//
+vec3 PixelInWorld( vec4 Origin, vec4 XAxis, vec4 YAxis, vec4 ZAxis, out float Z )
+{
+	Z = 1.0 / gl_FragCoord.w;
+	vec2 Across = (gl_FragCoord.xy - vec2(XAxis.w, YAxis.w)) * (Z * ZAxis.w);
+	return Origin.xyz + Across.x * XAxis.xyz + Across.y * YAxis.xyz + Z * ZAxis.xyz;
+}
+
+//
+// RTDEBUG's views: what was lit, Before, with what the shadows took off it
+// in red, or how many lights were traced, from none (grey) to four (red).
+//
+void ShowTraceDebug( uint Debug, vec3 Before, vec3 After, int Traced )
+{
+	const vec3 Luma = vec3( 0.30, 0.59, 0.11 );
+	if( Debug==DebugShadow )
+	{
+		float Grey = dot( After, Luma );
+		float Gone = dot( Before - After, Luma );
+		TraceDebugColor = min( vec3(Grey * 0.8 + Gone * 3.0, Grey * 0.8, Grey * 0.8), vec3(1.0) );
+		TraceDebugShown = true;
+	}
+	else if( Debug==DebugLights )
+	{
+		const vec3 Counts[5] = vec3[5]
+		(
+			vec3( 0.5, 0.5, 0.5 ),
+			vec3( 0.2, 0.4, 1.0 ),
+			vec3( 0.2, 0.9, 0.3 ),
+			vec3( 1.0, 0.9, 0.2 ),
+			vec3( 1.0, 0.2, 0.2 )
+		);
+		TraceDebugColor = Counts[clamp(Traced, 0, 4)] * (0.4 + 0.6 * min(dot(Before, Luma), 1.0));
+		TraceDebugShown = true;
+	}
+}
+
+//
 // The light map less what the shadows take off it, at this pixel.
 //
 vec3 Shadowed( vec3 LightMap )
@@ -174,12 +244,10 @@ vec3 Shadowed( vec3 LightMap )
 	uint NumLights = min( Surf.NumLights, MaxSurfaceLights );
 	uint LastLight = max( Surf.FrameLights, 1u ) - 1u;
 
-	// The pixel in the world: its depth is 1/W, and across the view it is
-	// as far from the centre as the projection put it.
-	float Z		= 1.0 / gl_FragCoord.w;
-	vec2 Across	= (gl_FragCoord.xy - vec2(Surf.XAxis.w, Surf.YAxis.w)) * (Z * Surf.ZAxis.w);
-	vec3 P		= Surf.Origin.xyz + Across.x * Surf.XAxis.xyz + Across.y * Surf.YAxis.xyz + Z * Surf.ZAxis.xyz;
-	vec3 N		= Surf.Normal.xyz;
+	// The pixel in the world.
+	float Z;
+	vec3 P = PixelInWorld( Surf.Origin, Surf.XAxis, Surf.YAxis, Surf.ZAxis, Z );
+	vec3 N = Surf.Normal.xyz;
 
 	// The four strongest lights here, and what all of them together should
 	// have put in the light map.
@@ -245,30 +313,51 @@ vec3 Shadowed( vec3 LightMap )
 	// is taken beyond that shortfall comes off.
 	vec3 Short	= max( Expected - LightMap, vec3(0.0) );
 	vec3 Result	= max( LightMap - max(Taken - Short, vec3(0.0)), vec3(0.0) );
+	ShowTraceDebug( Surf.Debug, LightMap, Result, Traced );
+	return Result;
+}
 
-	// RTDEBUG: the light map with what was taken off it in red, or how many
-	// lights were traced, from none (grey) to four (red).
-	const vec3 Luma = vec3( 0.30, 0.59, 0.11 );
-	if( Surf.Debug==DebugShadow )
+//
+// A mesh's diffuse color, Lit, less what the shadows take off it at this
+// pixel: Shares are its four lights' shares in it, by their colors in the
+// record, and Short how far it falls short of what all its lights add up to
+// (less, when below nothing, what comes off whatever the rays find).
+//
+vec3 MeshShadowed( vec3 Lit, vec4 Shares, vec3 Short )
+{
+	FTraceMesh Mesh = FTraceMesh( C.TraceData );
+	FTraceLights Lights = Mesh.Lights;
+	uint NumLights = min( Mesh.NumLights, MaxActorLights );
+	uint LastLight = max( Mesh.FrameLights, 1u ) - 1u;
+	float Z;
+	vec3 P = PixelInWorld( Mesh.Origin, Mesh.XAxis, Mesh.YAxis, Mesh.ZAxis, Z );
+
+	// A ray to each, from a little way towards it (further further away,
+	// where the depth is coarser) to just short of it, past everything but
+	// the mesh itself and the light's own actor. The mesh's corners are
+	// lit with it whole, so the mesh doesn't shadow itself.
+	vec3 Taken	= vec3( 0.0 );
+	int Traced	= 0;
+	float Off	= 0.5 + Z * (1.0/2048.0);
+	for( uint k=0u; k<NumLights; k++ )
 	{
-		float Grey = dot( Result, Luma );
-		float Gone = dot( LightMap - Result, Luma );
-		TraceDebugColor = min( vec3(Grey * 0.8 + Gone * 3.0, Grey * 0.8, Grey * 0.8), vec3(1.0) );
-		TraceDebugShown = true;
+		float Share = Shares[k];
+		if( !(Share>0.0) )
+			continue;
+		FTraceLight L	= Lights.Light[min( Mesh.Light[k], LastLight )];
+		vec3 ToLight	= L.Location.xyz - P;
+		float Dist		= length( ToLight );
+		if( Dist<=Off+2.0 )
+			continue;
+		vec3 Dir = ToLight / Dist;
+		Traced++;
+		if( Blocked( P + Dir * Off, Dir, Dist - Off - 1.0, MaskAll, L.Ignore, Mesh.Ignore ) )
+			Taken += Share * Mesh.Color[k].rgb;
 	}
-	else if( Surf.Debug==DebugLights )
-	{
-		const vec3 Counts[5] = vec3[5]
-		(
-			vec3( 0.5, 0.5, 0.5 ),
-			vec3( 0.2, 0.4, 1.0 ),
-			vec3( 0.2, 0.9, 0.3 ),
-			vec3( 1.0, 0.9, 0.2 ),
-			vec3( 1.0, 0.2, 0.2 )
-		);
-		TraceDebugColor = Counts[Traced] * (0.4 + 0.6 * min(dot(LightMap, Luma), 1.0));
-		TraceDebugShown = true;
-	}
+
+	// Only what is taken beyond the shortfall comes off, as on a light map.
+	vec3 Result = max( Lit - max(Taken - Short, vec3(0.0)), vec3(0.0) );
+	ShowTraceDebug( Mesh.Debug, Lit, Result, Traced );
 	return Result;
 }
 

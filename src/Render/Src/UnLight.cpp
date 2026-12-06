@@ -57,6 +57,7 @@ public:
 	BYTE*		ShadowBits;
 	UBOOL		IsVolumetric;
 	UBOOL		IsDistanceFog;			// Its illumination scales what is there.
+	UBOOL		HiddenFromActor;		// The Bsp hides it from the actor's centre; it lights the actor in full for a device that traces its shadows.
 
 	// Where on the map it can be.
 	INT			MinU, MaxU, MinV, MaxV;
@@ -94,6 +95,7 @@ public:
 	void SetupForSurf( FSceneNode* Frame, FCoords& FacetCoords, FBspDrawList* Draw, FTextureInfo*& LightMap, FTextureInfo*& FogMap, UBOOL Merged );
 	void FinishSurf();
 	void FinishActor();
+	void TraceActor( AActor* Owner );
 	FLOAT FindBrightest( FVector Location, AActor*& Last );
 	FPlane Light( FTransSample& Point, DWORD PolyFlags );
 	FPlane Fog( FTransSample& Point, DWORD PolyFlags );
@@ -150,6 +152,7 @@ public:
 	static FILTER_TAB		FilterTab[128];
 	static BYTE				ByteFog[0x4000];
 	static AActor*			Actor;
+	static UBOOL			TracingActor;	// A device traces the shadows on the mesh being drawn (TraceActor).
 	static const FLocalEffectEntry Effects[LE_MAX];
 
 	// Cache items in use.
@@ -191,6 +194,7 @@ INT								FLightManager::iSurf;
 FLOAT							FLightManager::SurfTime;
 BYTE							FLightManager::ByteFog[0x4000];
 AActor*							FLightManager::Actor;
+UBOOL							FLightManager::TracingActor;
 INT								FLightManager::TemporaryTablesBuilt;
 FLOAT							FLightManager::LightDist[4096];
 FMemCache::FCacheItem*			FLightManager::ItemsToUnlock[MAX_UNLOCKED_ITEMS];
@@ -1493,6 +1497,7 @@ void FLightManager::SetupForSurf
 			{
 				LastLight->Actor = Volumetrics->Actor;
 				LastLight->Opt   = ALO_NotLight;
+				LastLight->HiddenFromActor = 0;
 				LastLight++;
 			}
 		}
@@ -1880,6 +1885,7 @@ UBOOL FLightManager::AddLight( AActor* Actor, AActor* Light )
 	LastLight->Actor        = Light;
 	LastLight->IsVolumetric = 0;
 	LastLight->ShadowBits   = NULL;
+	LastLight->HiddenFromActor = 0;
 	if( Light->bLightChanged )
 		StaticLightingChanged = 1;
 	LastLight++;
@@ -2017,12 +2023,18 @@ DWORD FLightManager::SetupForActor( FSceneNode* InFrame, AActor* InActor, FVolAc
 		Sort( Consider, NumConsider );
 
 		// Lights fade in and out as they become visible or hidden. Each is
-		// traced every so many frames.
+		// traced every so many frames. A device that traces shadows against
+		// the mesh (PLAN.md M78) is given, as well, the lights hidden from
+		// its centre that would otherwise count: they light it in full, and
+		// the device takes them off where they are hidden, pixel by pixel,
+		// or all of them if it doesn't trace them. (Shadows can take off only
+		// light that was put on.)
+		UBOOL Traced = URender::TracingScene( Frame );
 		INT NumStaticVisible=0, NumRealVisible=0, Threshold=-1;
 		guardSlow(TraceVis);
 		for( INT i=0; i<NumConsider; i++ )
 		{
-			UBOOL IsVisible;
+			UBOOL IsVisible, Hidden=0;
 			if( Consider[i]->LightingTag<Threshold || (Consider[i]->bStatic ? NumStaticVisible : NumRealVisible)>=DesiredActorLights )
 			{
 				IsVisible = 0;
@@ -2037,10 +2049,12 @@ DWORD FLightManager::SetupForActor( FSceneNode* InFrame, AActor* InActor, FVolAc
 				IsVisible = Level->Model->LineCheck( Hit, NULL, Consider[i]->Location, Actor->Location, FVector(0,0,0), 0 );
 				if( IsVisible && FirstSeeActor )
 					Consider[i]->SpecialTag = 255;
+				Hidden = !IsVisible;
 			}
 			else
 			{
 				IsVisible = (Consider[i]->SpecialTag&1);
+				Hidden = !IsVisible;
 			}
 
 			if( Consider[i]->LightEffect == LE_DistanceFog )
@@ -2058,8 +2072,10 @@ DWORD FLightManager::SetupForActor( FSceneNode* InFrame, AActor* InActor, FVolAc
 			else
 			{
 				Consider[i]->SpecialTag = Max( Consider[i]->SpecialTag-Delta, 0 ) & ~1;
-				if( Consider[i]->SpecialTag>0 )
-					AddLight( Actor, Consider[i] );
+				FLightInfo* Added = LastLight;
+				UBOOL WasAdded = Consider[i]->SpecialTag>0 && AddLight( Actor, Consider[i] );
+				if( Hidden && Traced && Consider[i]->LightEffect!=LE_DistanceFog && (WasAdded || AddLight( Actor, Consider[i] )) )
+					Added->HiddenFromActor = 1;
 			}
 		}
 		unguardSlow;
@@ -2091,6 +2107,7 @@ DWORD FLightManager::SetupForActor( FSceneNode* InFrame, AActor* InActor, FVolAc
 			{
 				LastLight->Actor = Volumetrics->Actor;
 				LastLight->Opt   = ALO_NotLight;
+				LastLight->HiddenFromActor = 0;
 				STAT(GStat.MeshVtricCount++);
 				LastLight++;
 			}
@@ -2103,7 +2120,7 @@ DWORD FLightManager::SetupForActor( FSceneNode* InFrame, AActor* InActor, FVolAc
 		for( FLightInfo* Light=FirstLight; Light<LastLight; Light++ )
 		{
 			Light->ComputeFromActor( NULL, Frame );
-			Light->FloatColor *= Light->Actor->SpecialTag/255.0;
+			Light->FloatColor *= (Light->HiddenFromActor ? 255 : Light->Actor->SpecialTag)/255.0;
 			if( Light->IsVolumetric )
 				*LastVtric++ = Light;
 		}
@@ -2121,6 +2138,13 @@ void FLightManager::FinishActor()
 {
 	guard(FLightManager::FinishActor);
 
+	// A device that traced the mesh's shadows is done with it.
+	if( TracingActor )
+	{
+		Frame->Viewport->RenDev->TraceActor( Frame, NULL );
+		TracingActor = 0;
+	}
+
 	Mark.Pop();
 	while( TopItemToUnlock > &ItemsToUnlock[0])
 		(*--TopItemToUnlock)->Unlock();
@@ -2131,6 +2155,41 @@ void FLightManager::FinishActor()
 /*-----------------------------------------------------------------------------
 	Ray-traced shadows' lights.
 -----------------------------------------------------------------------------*/
+
+//
+// Gives a device that traces shadows (PLAN.md M78) the lights SetupForActor
+// found for a mesh of the level, as Light lights its vertices with them, so
+// that it can take off, pixel by pixel, the share of those that something
+// stands in front of. FinishActor tells it the mesh is done.
+//
+void FLightManager::TraceActor( AActor* Owner )
+{
+	guard(FLightManager::TraceActor);
+	FTraceActorLight* Lights = New<FTraceActorLight>( GMem, Max<INT>(LastLight-FirstLight,1) );
+	INT NumLights = 0;
+	for( FLightInfo* Info=FirstLight; Info<LastLight; Info++ )
+	{
+		// Those Light adds up: not the volumetric ones, nor distance fog.
+		if( Info->Opt==ALO_NotLight || Info->Effect.SpatialFxFunc==spatial_DistanceFog )
+			continue;
+		FTraceActorLight& L = Lights[NumLights++];
+		L.Actor		= Info->Actor;
+		L.Location	= Info->Location;
+		L.Color		= Info->FloatColor;
+		L.Radius	= Info->Radius;
+		L.Hidden	= Info->HiddenFromActor;
+	}
+	FTraceActor T;
+	T.Actor		= Owner;
+	T.Ambient	= AmbientVector;
+	T.Scale		= Diffuse * 1.4f;
+	T.Specular	= Actor->Specular;
+	T.Lights	= Lights;
+	T.NumLights	= NumLights;
+	Frame->Viewport->RenDev->TraceActor( Frame, &T );
+	TracingActor = 1;
+	unguard;
+}
 
 //
 // Gives a device that traces shadows (PLAN.md M78) the frame's level and

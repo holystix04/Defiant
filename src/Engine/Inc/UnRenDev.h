@@ -82,6 +82,34 @@ struct FTraceSurfLight
 };
 
 //
+// A light of a mesh about to be drawn, as UnLight.cpp's FLightManager::Light
+// lights the mesh's vertices with it.
+//
+struct FTraceActorLight
+{
+	AActor*	Actor;
+	FVector	Location;	// In the frame's space, as the mesh's points are.
+	FPlane	Color;		// What its share at a point scales: its color now, fading in or out as it is.
+	FLOAT	Radius;
+	UBOOL	Hidden;		// The Bsp hides it from the mesh's centre: it lights the mesh only where traced rays find it, and if they aren't traced, not at all.
+};
+
+//
+// A mesh about to be drawn, and how its vertices are lit: each light's share
+// at a point, as FLightManager::Light works it out, times Scale, added up
+// and to Ambient.
+//
+struct FTraceActor
+{
+	AActor*					Actor;		// The mesh's.
+	FVector					Ambient;
+	FLOAT					Scale;
+	FLOAT					Specular;	// The lit actor's.
+	const FTraceActorLight*	Lights;
+	INT						NumLights;
+};
+
+//
 // A mesh's triangle, by its vertices, with the flags it is drawn with.
 //
 struct FTraceTri
@@ -163,12 +191,16 @@ class ENGINE_API URenderDevice : public USubsystem
 	// level, once Render has posed it: its vertices and the triangles they
 	// make. TraceSurface comes before a surface with a light map is drawn
 	// (DrawComplexSurface), with the lights its light map was made with, and
-	// the mover it belongs to, if any. TraceLevelGone comes as a level is
-	// destroyed (ULevel::Destroy), to every device, whether it traces or not.
+	// the mover it belongs to, if any. TraceActor comes once Render has found
+	// the lights of a mesh it draws in the level, before its triangles
+	// (DrawGouraudPolygon), with them; and with NULL once they are drawn.
+	// TraceLevelGone comes as a level is destroyed (ULevel::Destroy), to
+	// every device, whether it traces or not.
 	virtual UBOOL TracesShadows() { return 0; }
 	virtual void TraceScene( FSceneNode* Frame, const FTraceLight* Lights, INT NumLights ) {}
 	virtual void TraceSurface( FSceneNode* Frame, AActor* Owner, const FTraceSurfLight* Lights, INT NumLights ) {}
 	virtual void TraceMesh( FSceneNode* Frame, AActor* Owner, const FVector* Verts, INT NumVerts, const FTraceTri* Tris, INT NumTris ) {}
+	virtual void TraceActor( FSceneNode* Frame, const FTraceActor* Actor ) {}
 	virtual void TraceLevelGone( ULevel* Level ) {}
 };
 

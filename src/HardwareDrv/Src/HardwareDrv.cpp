@@ -483,10 +483,11 @@ void UHardwareRenderDevice::CommitState( UBOOL Lines )
 	S.Constants.ScreenScale[0]	= 2.f / FrameX;
 	S.Constants.ScreenScale[1]	= 2.f / FrameY;
 
-	// A light map's traced shadows (PLAN.md M78), with a shader that traces.
+	// A light map's or a mesh's traced shadows (PLAN.md M78), with a shader
+	// that traces.
 	if( ShadowData && !Lines )
 	{
-		Flags |= SCENE_Shadows;
+		Flags |= ShadowKind;
 		S.PipelineKey				|= PIPELINE_Traced;
 		S.Constants.TraceData[0]	= (DWORD)ShadowData;
 		S.Constants.TraceData[1]	= (DWORD)(ShadowData >> 32);
@@ -600,6 +601,7 @@ void UHardwareRenderDevice::DrawComplexSurface( FSceneNode* Frame, FSurfaceInfo&
 	// The shadows traced on its light map (PLAN.md M78), if Render gave its
 	// lights.
 	QWORD Shadows = RayTracing ? TraceSurfaceShadows( Frame, Surface, Facet ) : 0;
+	ShadowKind = SCENE_Shadows;
 
 	if( UseMultitexture && Surface.LightMap!=NULL && Surface.MacroTexture==NULL )
 	{
@@ -862,10 +864,16 @@ void UHardwareRenderDevice::DrawGouraudPolygon( FSceneNode* Frame, FTextureInfo&
 	UBOOL DoFog = UseVertexFog && ((PolyFlags & (PF_RenderFog|PF_Translucent|PF_Modulated|PF_Blended|PF_Subtractive))==PF_RenderFog);
 	SetTexture( 0, Info, PolyFlags, 0 );
 	SetBlending( PolyFlags );
+
+	// The shadows traced on a mesh (PLAN.md M78), if Render gave its lights.
+	ShadowData = RayTracing ? TraceActorShadows( PolyFlags ) : 0;
+	ShadowKind = SCENE_MeshShadows;
 	FHardwareVertex* V = AddFan( NumPts );
 	for( INT i=0; i<NumPts; i++, V++ )
 	{
 		FTransTexture* P = Pts[i];
+		if( ShadowData )
+			LightTraceVertex( *V, *P );
 		V->RHW	= P->RZ * Frame->RProj.Z;
 		V->SX	= P->ScreenX + Frame->XB - 0.5f;
 		V->SY	= P->ScreenY + Frame->YB - 0.5f;
@@ -908,6 +916,7 @@ void UHardwareRenderDevice::DrawGouraudPolygon( FSceneNode* Frame, FTextureInfo&
 			);
 		}
 	}
+	ShadowData = 0;
 	unguard;
 }
 

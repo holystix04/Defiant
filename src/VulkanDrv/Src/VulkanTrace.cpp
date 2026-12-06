@@ -1,8 +1,9 @@
 /*=============================================================================
 	VulkanTrace.cpp: ray-traced shadows (PLAN.md M78): the acceleration
 	structures, built from the scene HardwareDrv gathers (TraceScene.cpp),
-	what the scene's shader needs to trace the shadows on the light maps
-	(SceneTrace.frag), and RTDEBUG BVH, which shows the structures.
+	what the scene's shader needs to trace the shadows on the light maps and
+	the meshes (SceneTrace.frag), and RTDEBUG BVH, which shows the
+	structures.
 
 	They are built once a frame's drawing is recorded, when the frame's
 	meshes are all known, with commands that the queue runs before the
@@ -27,7 +28,9 @@
 	Each light map drawn with shadows has a record in the frame's memory: the
 	view it is drawn in, to find its pixels in the world, its plane, and its
 	lights, by their index in the frame's lights, which are written once the
-	frame's meshes are known (a light's own actor doesn't shadow it).
+	frame's meshes are known (a light's own actor doesn't shadow it). So has
+	each texture of a mesh drawn with shadows: the view, its own instance,
+	and its lights, with what their shares in its vertices scale.
 =============================================================================*/
 
 #include "VulkanDrv.h"
@@ -115,6 +118,27 @@ struct FVulkanTraceSurface
 	// set if its light map has the Bsp's shadows in it.
 };
 #define TRACE_BAKED		0x80000000
+
+//
+// A mesh's shadows, as SceneTrace.frag reads them (std430): the view it is
+// drawn in, and its lights, each with what its share in the vertices
+// (FHardwareVertex::Shares) scales.
+//
+struct FVulkanTraceMesh
+{
+	FLOAT	Origin[4];		// The eye, in world space.
+	FLOAT	XAxis[4];		// The view's right; w: its centre's X on the frame.
+	FLOAT	YAxis[4];		// Its down; w: the centre's Y.
+	FLOAT	ZAxis[4];		// Its ahead; w: 1/Proj.Z.
+	FLOAT	Colors[TRACE_ACTOR_LIGHTS][4];
+	DWORD	Lights[2];		// The frame's lights, by their address.
+	DWORD	Ignore;			// The custom index of the mesh's own instance, or NO_INSTANCE.
+	DWORD	NumLights;
+	DWORD	Debug;			// ETraceDebug.
+	DWORD	FrameLights;	// How many lights the frame has.
+	DWORD	Pad[2];
+	DWORD	Light[TRACE_ACTOR_LIGHTS];	// Each light's index in the frame's.
+};
 
 /*-----------------------------------------------------------------------------
 	Helpers.
@@ -682,7 +706,7 @@ void UVulkanRenderDevice::BuildTraceScene()
 		if( Trace.Movers(i).Visible && MoverAccels(i).Handle )
 			SetInstance( Instances[NumInstances++], MoverAccels(i), TRACEKIND_Mover, i, TRACEMASK_Mover, Trace.Movers(i).ToWorld );
 	for( INT i=0; i<Trace.Meshes.Num(); i++ )
-		SetInstance( Instances[NumInstances++], MeshAccels(MeshSlots(i)).Accel, TRACEKIND_Mesh, i, TRACEMASK_Mesh, NULL );
+		SetInstance( Instances[NumInstances++], MeshAccels(MeshSlots(i)).Accel, TRACEKIND_Mesh, Trace.Meshes(i).Instance, TRACEMASK_Mesh, NULL );
 
 	// The top level, made again with more room if it needs it, unless the
 	// frame's draws have bound it already: then the meshes it has no room
@@ -814,8 +838,52 @@ QWORD UVulkanRenderDevice::TraceSurfaceData( const FTraceSurface& S )
 }
 
 //
-// The frame's lights, for the light maps' shadows, once its meshes are
-// known: each with what its own actor is in the top level, if it is there,
+// A mesh's texture is about to be drawn with shadows: its record, in the
+// frame's memory, whose address the draws' constants take.
+//
+QWORD UVulkanRenderDevice::TraceActorData( const FTraceActorShadows& A )
+{
+	guard(UVulkanRenderDevice::TraceActorData);
+	if( !TraceSet || !InFrame )
+		return 0;
+	if( !TraceDrawsStarted )
+		StartTraceDraws();
+
+	VkDeviceAddress Address;
+	FVulkanTraceMesh* R = (FVulkanTraceMesh*)AllocateTraceStream( sizeof(FVulkanTraceMesh), 16, Address );
+	appMemzero( R, sizeof(*R) );
+	const FTraceView& V = A.View;
+	const FVector* Vectors[4] = { &V.Origin, &V.XAxis, &V.YAxis, &V.ZAxis };
+	FLOAT* Out[4] = { R->Origin, R->XAxis, R->YAxis, R->ZAxis };
+	for( INT i=0; i<4; i++ )
+	{
+		Out[i][0] = Vectors[i]->X;
+		Out[i][1] = Vectors[i]->Y;
+		Out[i][2] = Vectors[i]->Z;
+	}
+	R->XAxis[3]		= V.CenterX;
+	R->YAxis[3]		= V.CenterY;
+	R->ZAxis[3]		= V.ProjZ!=0.f ? 1.f/V.ProjZ : 0.f;
+	R->Lights[0]	= (DWORD)TraceLightsAddress;
+	R->Lights[1]	= (DWORD)(TraceLightsAddress >> 32);
+	R->Ignore		= A.Mesh!=INDEX_NONE ? ((DWORD)TRACEKIND_Mesh << TRACEKIND_SHIFT) | (DWORD)A.Mesh : NO_INSTANCE;
+	R->NumLights	= Min( A.NumLights, TRACE_ACTOR_LIGHTS );
+	R->Debug		= TraceDebug;
+	R->FrameLights	= Trace.Lights.Num();
+	for( DWORD k=0; k<R->NumLights; k++ )
+	{
+		R->Light[k]		= A.Lights[k];
+		R->Colors[k][0]	= A.Colors[k].X;
+		R->Colors[k][1]	= A.Colors[k].Y;
+		R->Colors[k][2]	= A.Colors[k].Z;
+	}
+	return Address;
+	unguard;
+}
+
+//
+// The frame's lights, for the light maps' and the meshes' shadows, once its
+// meshes are known: each with what its own actor is in the top level, if it is there,
 // since a light doesn't shadow itself (a lamp in its fitting, a glowing
 // projectile).
 //
@@ -829,7 +897,7 @@ void UVulkanRenderDevice::WriteTraceLights()
 		if( Trace.Movers(i).Visible )
 			Instances.Set( Trace.Movers(i).Actor, ((DWORD)TRACEKIND_Mover << TRACEKIND_SHIFT) | (DWORD)i );
 	for( INT i=0; i<Trace.Meshes.Num(); i++ )
-		Instances.Set( Trace.Meshes(i).Actor, ((DWORD)TRACEKIND_Mesh << TRACEKIND_SHIFT) | (DWORD)i );
+		Instances.Set( Trace.Meshes(i).Actor, ((DWORD)TRACEKIND_Mesh << TRACEKIND_SHIFT) | (DWORD)Trace.Meshes(i).Instance );
 	for( INT i=0; i<Trace.Lights.Num(); i++ )
 	{
 		const FTraceLight& L = Trace.Lights(i);

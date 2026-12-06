@@ -64,9 +64,20 @@ static inline INT Clip( FSceneNode* Frame, FTransTexture** Dest, FTransTexture**
 		}
 		if( Dot[j]*Dot[i]<0.0 )
 		{
+			FLOAT Alpha = Dot[j]/(Dot[j]-Dot[i]);
 			FTransTexture* T = Dest[DestNum] = New<FTransTexture>(GMem);
-			*T = FTransTexture( *Src[j] + (*Src[i]-*Src[j]) * (Dot[j]/(Dot[j]-Dot[i])) );
+			*T = FTransTexture( *Src[j] + (*Src[i]-*Src[j]) * Alpha );
 			T->Project( Frame );
+
+			// A device that traces shadows on the mesh (PLAN.md M78) lights
+			// each corner again, with its normal, which the cut corner has
+			// between the two it lies between.
+			if( URender::TracingScene( Frame ) )
+			{
+				const FPlane& A = Src[j]->Normal;
+				const FPlane& B = Src[i]->Normal;
+				T->Normal = FPlane( A.X + (B.X-A.X)*Alpha, A.Y + (B.Y-A.Y)*Alpha, A.Z + (B.Z-A.Z)*Alpha, A.W + (B.W-A.W)*Alpha );
+			}
 			DestNum++;
 		}
 	}
@@ -250,7 +261,7 @@ void DrawWireBox( FSceneNode* Frame, FVector Min, FVector Max, FPlane Color )
 //
 static inline UBOOL TracingMesh( FSceneNode* Frame )
 {
-	return Frame->Viewport->RenDev->TracesShadows() && !URender::DrawingLoneActor;
+	return URender::TracingScene( Frame );
 }
 
 //
@@ -599,6 +610,10 @@ void URender::DrawMesh
 		STAT(clock(GStat.MeshLightSetupTime));
 		ExtraFlags |= GLightManager->SetupForActor( Frame, Owner, LeafLights, Volumetrics );
 		STAT(unclock(GStat.MeshLightSetupTime));
+
+		// A device that traces shadows takes them off the mesh, by its lights.
+		if( TracingMesh( Frame ) )
+			GLightManager->TraceActor( Owner );
 
 		// Light the vertices.
 		guardSlow(Light);
@@ -1237,6 +1252,14 @@ void URender::PrepareProjectedShadow( FDynamicSprite* Sprite, FSceneNode* Frame,
 
 	if( !Owner || Frame->Viewport->RenDev->SpanBased || (Owner->MultiMesh && !Owner->Texture) )
 		return;
+
+	// A device that traces shadows (PLAN.md M78) casts them itself, from
+	// every light, in place of this one.
+	if( Frame->Viewport->RenDev->TracesShadows() )
+	{
+		ShadowsWereOff = 1;
+		return;
+	}
 	if( !((UClient*)Frame->Viewport->GetOuter())->ProjectedShadows )
 	{
 		ShadowsWereOff = 1;

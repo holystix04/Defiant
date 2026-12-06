@@ -16,6 +16,13 @@
 	lights. The shadows are taken off the light map where it is drawn, from
 	the strongest of those (TRACE_SURFACE_LIGHTS), with the light model of
 	UnLight.cpp, which the device's shader has.
+
+	Before a mesh's triangles are drawn, Render gives the lights it lights
+	the mesh's corners with. Each corner is lit again here, as UnLight.cpp's
+	FLightManager::Light lights it, to know the share of the strongest
+	(TRACE_ACTOR_LIGHTS) in its color, which the device's shader takes off
+	pixel by pixel where something stands in front of them, and how far the
+	color falls short of what all of them add up to.
 =============================================================================*/
 
 #include "HardwareDrv.h"
@@ -28,6 +35,10 @@
 // A mesh's, which has the game's own translucent styles too (PF_Blended
 // takes PF_CloudWavy's bit, which means that only on the Bsp).
 #define MESH_SEE_THROUGH	(PF_Invisible | PF_Translucent | PF_Modulated | PF_Blended | PF_Subtractive | PF_Masked)
+
+// The flags of a mesh's triangle whose color isn't its light, which has no
+// shadows taken off it: unlit, or blended with what is behind.
+#define MESH_UNSHADOWED		(PF_Invisible | PF_Unlit | PF_Translucent | PF_Modulated | PF_Blended | PF_Subtractive)
 
 // How close the first corner of two meshes of one actor must be for them to
 // be the same mesh, drawn twice (seen in a mirror, say).
@@ -214,6 +225,8 @@ void UHardwareRenderDevice::StartTraceFrame()
 	Trace.Lights.Empty( Trace.Lights.Num() );
 	Trace.LightIndex.Empty();
 	Trace.SurfTaken = 0;
+	Trace.ActorTaken = 0;
+	Trace.ActorData = 0;
 }
 
 //
@@ -377,23 +390,28 @@ void UHardwareRenderDevice::TraceMesh( FSceneNode* Frame, AActor* Owner, const F
 	guard(UHardwareRenderDevice::TraceMesh);
 	if( !InFrame || !Trace.FrameTaken || NumVerts<=0 || NumTris<=0 )
 		return;
+	INT Instance = Trace.Meshes.Num();
 	for( INT i=0; i<Trace.Meshes.Num(); i++ )
 	{
 		const FTraceMesh& Other = Trace.Meshes(i);
+		if( Other.Actor!=Owner )
+			continue;
 		if
-		(	Other.Actor==Owner
-		&&	Other.NumVerts==NumVerts
+		(	Other.NumVerts==NumVerts
 		&&	FDistSquared( Trace.MeshGeometry.Verts(Other.FirstVert), Verts[0] ) < Square(SAME_MESH_DISTANCE) )
 			return;
+		Instance = Min( Instance, Other.Instance );
 	}
 
-	// The triangles that stop light, if any do.
+	// The triangles that stop light, if any do. An actor drawn as more than
+	// one mesh goes by its first.
 	FTraceGeometry& G = Trace.MeshGeometry;
 	FTraceMesh M;
 	M.Actor		= Owner;
 	M.FirstVert	= G.Verts.Num();
 	M.NumVerts	= NumVerts;
 	M.FirstTri	= G.NumTris();
+	M.Instance	= Instance;
 	for( INT i=0; i<NumTris; i++ )
 	{
 		const FTraceTri& Tri = Tris[i];
@@ -411,6 +429,159 @@ void UHardwareRenderDevice::TraceMesh( FSceneNode* Frame, AActor* Owner, const F
 	appMemcpy( &G.Verts(M.FirstVert), Verts, NumVerts * sizeof(FVector) );
 	Trace.Meshes.AddItem( M );
 	unguard;
+}
+
+//
+// A mesh is about to be drawn, with the lights Render lights its corners
+// with (NULL once it is drawn). Its shadows are traced from the strongest of
+// those where it stands that the frame has, whatever their effect: a mesh is
+// lit without their shapes.
+//
+void UHardwareRenderDevice::TraceActor( FSceneNode* Frame, const FTraceActor* Actor )
+{
+	guard(UHardwareRenderDevice::TraceActor);
+	Trace.ActorTaken = 0;
+	Trace.ActorData	 = 0;
+	if( !Actor || !Actor->Actor || !InFrame || !Trace.FrameTaken )
+		return;
+	Trace.Actor = *Actor;
+	Trace.ActorLights.Empty( Actor->NumLights );
+	if( Actor->NumLights>0 )
+	{
+		Trace.ActorLights.Add( Actor->NumLights );
+		appMemcpy( &Trace.ActorLights(0), Actor->Lights, Actor->NumLights * sizeof(FTraceActorLight) );
+	}
+	Trace.Actor.Lights = Trace.ActorLights.Num() ? &Trace.ActorLights(0) : NULL;
+
+	// The strongest, strongest first.
+	FTraceActorShadows& S = Trace.ActorShadows;
+	FLOAT Strength[TRACE_ACTOR_LIGHTS];
+	S.NumLights = 0;
+	FVector Where = Actor->Actor->Location;
+	for( INT i=0; i<Actor->NumLights; i++ )
+	{
+		const FTraceActorLight& Light = Actor->Lights[i];
+		INT* Found = Trace.LightIndex.Find( Light.Actor );
+		if( !Found )
+			continue;
+		const FTraceLight& L = Trace.Lights(*Found);
+		FLOAT Bright = Max( Light.Color.X, Max(Light.Color.Y, Light.Color.Z) );
+		if( Bright<=0.f || L.Radius<=0.f )
+			continue;
+		FLOAT Power = Bright * Max( 1.f - FDist(L.Location, Where)/L.Radius, 0.01f );
+		INT j = Min( S.NumLights, TRACE_ACTOR_LIGHTS-1 );
+		if( S.NumLights==TRACE_ACTOR_LIGHTS && Power<=Strength[j] )
+			continue;
+		for( ; j>0 && Strength[j-1]<Power; j-- )
+		{
+			Strength[j]			 = Strength[j-1];
+			S.Lights[j]			 = S.Lights[j-1];
+			Trace.ActorTraced[j] = Trace.ActorTraced[j-1];
+		}
+		Strength[j]			 = Power;
+		S.Lights[j]			 = *Found;
+		Trace.ActorTraced[j] = i;
+		S.NumLights			 = Min( S.NumLights+1, TRACE_ACTOR_LIGHTS );
+	}
+	if( S.NumLights==0 )
+		return;
+
+	// Where it is drawn, and its own instance.
+	MakeTraceView( Frame, S.View );
+	S.Mesh = INDEX_NONE;
+	for( INT i=0; i<Trace.Meshes.Num() && S.Mesh==INDEX_NONE; i++ )
+		if( Trace.Meshes(i).Actor==Actor->Actor )
+			S.Mesh = Trace.Meshes(i).Instance;
+	Trace.ActorTaken = 1;
+	unguard;
+}
+
+//
+// The shadows on the mesh's triangles about to be drawn with the first
+// stage's texture, and with PolyFlags: what the device's shader needs for
+// them, or 0 if none are traced. Each texture's draws have their own, since
+// its MaxColor scales the diffuse color.
+//
+QWORD UHardwareRenderDevice::TraceActorShadows( DWORD PolyFlags )
+{
+	guard(UHardwareRenderDevice::TraceActorShadows);
+	if( !Trace.ActorTaken || !InFrame || (PolyFlags & MESH_UNSHADOWED) || States.ColorOp0==HCOLOROP_Disable )
+		return 0;
+	const FPlane& MaxColor = Stages[0].MaxColor;
+	if( Trace.ActorData && Trace.ActorColor==MaxColor )
+		return Trace.ActorData;
+	FTraceActorShadows& S = Trace.ActorShadows;
+	for( INT k=0; k<S.NumLights; k++ )
+	{
+		const FPlane& Color = Trace.ActorLights(Trace.ActorTraced[k]).Color;
+		S.Colors[k] = FPlane( Color.X * MaxColor.X, Color.Y * MaxColor.Y, Color.Z * MaxColor.Z, 0.f );
+	}
+	Trace.ActorColor = MaxColor;
+	Trace.ActorData	 = TraceActorData( S );
+	return Trace.ActorData;
+	unguard;
+}
+
+//
+// A light's share of a mesh's point, P, with the plane N through it, as
+// UnLight.cpp's FLightManager::Light adds it up: how it faces the light, a
+// highlight where it mirrors the light to the eye (the frame's origin), and
+// less further from the light.
+//
+static FLOAT LightShare( const FTraceActorLight& Light, const FVector& P, const FPlane& N, FLOAT Specular )
+{
+	FVector LightVector	= Light.Location - P;
+	FLOAT LightSquared	= LightVector.SizeSquared();
+	FLOAT LightSize		= appSqrt( LightSquared );
+	if( LightSize<=0.f )
+		return 0.f;
+	FLOAT G = Square( (LightVector | N)/LightSize + 1.f ) - 1.5f;
+	if( G<0.f )
+		G = 0.f;
+	FLOAT PointSquared = P.SizeSquared();
+	FLOAT S = ((Light.Location.MirrorByPlane(N) | P) - PointSquared) * Specular;
+	if( S>0.f && PointSquared>0.f )
+		G += S*S*6.f/(LightSquared*PointSquared);
+	G *= 1.f - LightSize / Max( 1.f, Light.Radius );
+	return Max( G, 0.f );
+}
+
+//
+// A mesh's corner, drawn with shadows: the shares of the traced lights in
+// its diffuse color, and how far that falls short of what its lights add up
+// to (where a channel stops at full, or the color was scaled down after),
+// less the shares of the lights hidden from the mesh's centre that aren't
+// traced, which come off whole, as they never lit the original's mesh.
+//
+void UHardwareRenderDevice::LightTraceVertex( FHardwareVertex& V, const FTransTexture& P )
+{
+	FLOAT Size = FVector(P.Normal).Size();
+	if( Size<=0.f )
+		return;
+	FPlane N( P.Normal.X/Size, P.Normal.Y/Size, P.Normal.Z/Size, P.Normal.W/Size );
+	const FTraceActor& A = Trace.Actor;
+	FVector Sum( 0.f, 0.f, 0.f ), Gone( 0.f, 0.f, 0.f );
+	for( INT i=0; i<Trace.ActorLights.Num(); i++ )
+	{
+		const FTraceActorLight& Light = Trace.ActorLights(i);
+		FLOAT G = LightShare( Light, P.Point, N, A.Specular );
+		Sum += FVector(Light.Color) * G;
+		UBOOL Traced = 0;
+		for( INT k=0; k<Trace.ActorShadows.NumLights; k++ )
+			if( Trace.ActorTraced[k]==i )
+			{
+				V.Shares[k] = G * A.Scale;
+				Traced = 1;
+			}
+		if( Light.Hidden && !Traced )
+			Gone += FVector(Light.Color) * G;
+	}
+	const FPlane& MaxColor = Stages[0].MaxColor;
+	FVector Full = A.Ambient + Sum * A.Scale;
+	Gone *= A.Scale;
+	V.Short[0] = (Max( Full.X - P.Light.X, 0.f ) - Gone.X) * MaxColor.X;
+	V.Short[1] = (Max( Full.Y - P.Light.Y, 0.f ) - Gone.Y) * MaxColor.Y;
+	V.Short[2] = (Max( Full.Z - P.Light.Z, 0.f ) - Gone.Z) * MaxColor.Z;
 }
 
 //

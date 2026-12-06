@@ -105,7 +105,8 @@ struct FHardwareStates
 
 //
 // A vertex as Direct3D 7 took it, transformed and lit (D3DFVF_XYZRHW): the
-// devices' shaders read this layout.
+// devices' shaders read this layout. A mesh drawn with ray-traced shadows
+// (PLAN.md M78) has what they take off its diffuse color after it.
 //
 struct FHardwareVertex
 {
@@ -116,6 +117,8 @@ struct FHardwareVertex
 	FLOAT	U1, V1;			// Stage 1's.
 	DWORD	Diffuse;		// 0xAARRGGBB, as D3DCOLOR.
 	DWORD	Specular;
+	FLOAT	Shares[4];		// With SCENE_MeshShadows, each traced light's share of the diffuse color, by its color in the draw's record.
+	FLOAT	Short[4];		// With SCENE_MeshShadows, how much less the diffuse color has, in red, green and blue, than its lights add up to, less what comes off it whatever the rays find.
 };
 
 // What a draw does, as the scene shaders' flags.
@@ -128,6 +131,7 @@ enum ESceneFlags
 	SCENE_AlphaTest			= 16,
 	SCENE_Fog				= 32,
 	SCENE_Shadows			= 64,	// Traced shadows come off the light map: stage 1's texture, or stage 0's without one.
+	SCENE_MeshShadows		= 128,	// Traced shadows come off a mesh's diffuse color.
 };
 
 // A pipeline key's bit (see UHardwareRenderDevice::PipelineKey) for the
@@ -146,7 +150,7 @@ struct FSceneConstants
 	FLOAT	FogScale;
 	DWORD	Flags;
 	DWORD	Pad;
-	DWORD	TraceData[2];	// With SCENE_Shadows, where the device finds what the shadows need (VulkanDrv: its address).
+	DWORD	TraceData[2];	// With SCENE_Shadows or SCENE_MeshShadows, where the device finds what the shadows need (VulkanDrv: its address).
 };
 
 // The samplers: filtering, and whether the mipmaps are used.
@@ -271,6 +275,7 @@ struct FTraceMesh
 	AActor*	Actor;
 	INT		FirstVert, NumVerts;
 	INT		FirstTri, NumTris;
+	INT		Instance;	// The index of its actor's first mesh in the frame's, which all its actor's meshes go by.
 };
 
 //
@@ -295,8 +300,8 @@ struct FTraceView
 enum ETraceDebug
 {
 	TRACEDEBUG_Off,
-	TRACEDEBUG_Shadow,	// The light maps alone, with what the shadows take off them in red.
-	TRACEDEBUG_Lights,	// How many lights each pixel of a light map traces, from none (grey) to four (red).
+	TRACEDEBUG_Shadow,	// The light maps and the meshes' light alone, with what the shadows take off them in red.
+	TRACEDEBUG_Lights,	// How many lights each pixel of a light map or a mesh traces, from none (grey) to four (red).
 	TRACEDEBUG_BVH,		// What the eye's rays hit in the acceleration structures.
 };
 
@@ -316,6 +321,23 @@ struct FTraceSurface
 	INT			NumLights;
 	INT			Lights[TRACE_SURFACE_LIGHTS];	// By their index in the frame's Lights.
 	UBOOL		Baked[TRACE_SURFACE_LIGHTS];	// The light map has the Bsp's shadows in this light.
+};
+
+// The most lights a mesh's shadows are traced from: the strongest of those
+// that light it, where it stands.
+#define TRACE_ACTOR_LIGHTS		4
+
+//
+// What the shadows on a mesh need, as its draws with one texture have them:
+// where it is drawn, its own instance, and the lights they are traced from.
+//
+struct FTraceActorShadows
+{
+	FTraceView	View;		// The frame it is drawn in, to find each pixel in the world.
+	INT			Mesh;		// Its instance, by its first mesh's index in Meshes, or INDEX_NONE; a mesh doesn't shadow itself.
+	INT			NumLights;
+	INT			Lights[TRACE_ACTOR_LIGHTS];	// By their index in the frame's Lights.
+	FPlane		Colors[TRACE_ACTOR_LIGHTS];	// What each one's share scales, as the draws' diffuse color has it.
 };
 
 //
@@ -343,6 +365,17 @@ struct FTraceScene
 	UBOOL				SurfTaken;
 	AActor*				SurfOwner;
 	TArray<FTraceSurfLight> SurfLights;
+
+	// The mesh being drawn: how Render lights it (TraceActor), which of its
+	// lights are traced, and what the device gave for the draws, for the
+	// texture whose MaxColor ActorColor is.
+	UBOOL				ActorTaken;
+	FTraceActor			Actor;		// Its Lights are ActorLights.
+	TArray<FTraceActorLight> ActorLights;
+	INT					ActorTraced[TRACE_ACTOR_LIGHTS];	// The traced ones, by their index in ActorLights.
+	FTraceActorShadows	ActorShadows;
+	QWORD				ActorData;
+	FPlane				ActorColor;
 };
 
 /*-----------------------------------------------------------------------------
@@ -418,7 +451,8 @@ public:
 	// What shadows are traced against, while RayTracing.
 	FTraceScene		Trace;
 	BYTE			TraceDebug;			// ETraceDebug, from the RTDEBUG command.
-	QWORD			ShadowData;			// What the device gave for the shadows of the light map being drawn, or 0.
+	QWORD			ShadowData;			// What the device gave for the shadows of the light map or mesh being drawn, or 0.
+	DWORD			ShadowKind;			// SCENE_Shadows or SCENE_MeshShadows, which ShadowData is for.
 
 	// Constructors.
 	void StaticConstructor();
@@ -455,6 +489,7 @@ public:
 	void TraceScene( FSceneNode* Frame, const FTraceLight* Lights, INT NumLights );
 	void TraceSurface( FSceneNode* Frame, AActor* Owner, const FTraceSurfLight* Lights, INT NumLights );
 	void TraceMesh( FSceneNode* Frame, AActor* Owner, const FVector* Verts, INT NumVerts, const FTraceTri* Tris, INT NumTris );
+	void TraceActor( FSceneNode* Frame, const FTraceActor* Actor );
 	void TraceLevelGone( ULevel* Level );
 
 	// UHardwareRenderDevice interface: the drawing.
@@ -477,6 +512,8 @@ public:
 	void EndTraceFrame();
 	void MakeTraceView( FSceneNode* Frame, FTraceView& View );
 	QWORD TraceSurfaceShadows( FSceneNode* Frame, FSurfaceInfo& Surface, FSurfaceFacet& Facet );
+	QWORD TraceActorShadows( DWORD PolyFlags );
+	void LightTraceVertex( FHardwareVertex& V, const FTransTexture& P );
 
 	// UHardwareRenderDevice interface: what a device that traces shadows
 	// does with its API. Only a device that sets RayTracing is asked.
@@ -493,6 +530,9 @@ public:
 	// draws' shaders need is put where they find it, and FSceneConstants'
 	// TraceData says where. Returns that, or 0 for no shadows.
 	virtual QWORD TraceSurfaceData( const FTraceSurface& Surface ) { return 0; }
+
+	// The same, for a mesh's draws with one texture.
+	virtual QWORD TraceActorData( const FTraceActorShadows& Actor ) { return 0; }
 
 	// UHardwareRenderDevice interface: what each device does with its API.
 
