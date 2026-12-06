@@ -476,6 +476,13 @@ class RENDER_API URender : public URenderBase
 	void ShowStat( FSceneNode* Frame, const TCHAR* Fmt, ... );
 	void DrawStats( FSceneNode* Frame );
 	INT ClipDecal( FSceneNode* Frame, FDecal* Decal, UModel* Model, FBspSurf* Surf, FSavedPoly* Poly, FTransTexture**& DecalPoints, INT& NumPts );
+
+	// Ray-traced shadows (PLAN.md M78): what a device that traces them is
+	// given. DrawingLoneActor is set while DrawActor draws an actor on its
+	// own (the weapon in the view, a model in a menu), which is no part of
+	// the level's scene.
+	static UBOOL DrawingLoneActor;
+	void TraceScene( FSceneNode* Frame );
 };
 extern RENDER_API URender* GRender;
 

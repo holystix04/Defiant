@@ -22,6 +22,7 @@ IMPLEMENT_CLASS(URender);
 // The renderer's static members.
 DWORD						URender::Stamp;
 FMemStack					URender::VectorMem;
+UBOOL						URender::DrawingLoneActor;
 URender::FStampedPoint*		URender::PointCache;
 URender::FDynamicsCache*	URender::DynamicsCache;
 INT							URender::NumDynLightSurfs;
@@ -2908,6 +2909,10 @@ void URender::DrawWorld( FSceneNode* Frame )
 		}
 	}
 	unguardf(( TEXT("%s"), Actor ? Actor->GetName() : TEXT("NULL") ));
+
+	// Give a device that traces shadows the scene this frame is drawn in.
+	if( Frame->Viewport->RenDev->TracesShadows() )
+		TraceScene( Frame );
 
 	// Draw all that, unless the world is switched off.
 	if( Frame->Viewport->Actor->ShowFlags & SHOW_World )

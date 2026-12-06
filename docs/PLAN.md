@@ -501,7 +501,8 @@ With `RayTracedShadows` on, the first two cast shadows, and meshes are shadowed 
 - **Where the scene comes from.** The device sees only clipped polygons in camera space, so `URenderDevice` gains optional hooks beside `SetSceneNode`:
   - the level's BSP and movers when a level loads;
   - each frame, the meshes Render has already animated (turned back into world space with `Frame->Uncoords`) and the lights.
-  - Render calls them only when the device has ray tracing on. They add no data, so no layout script sees changes.
+  - Render calls them only when the device has ray tracing on: `TraceScene` before each master frame, with the lights, and `TraceMesh` with each mesh it draws in the level (not those `DrawActor` draws on their own, such as the weapon in the view). `ULevel::Destroy` tells every device the level is gone (`TraceLevelGone`), since the next level may load at the same address. They add no data, so no layout script sees changes.
+  - Only what stops light is kept: translucent, modulated and invisible surfaces, and the portals between zones, are left out.
   - HardwareDrv gathers the scene, independent of the API, and VulkanDrv builds the acceleration structures (the world's at load, the meshes' refitted, the top level rebuilt each frame) and traces with inline ray queries.
   - Mirrors, warp zones and the sky zone need nothing of their own: every frame traces in world space against one level.
 - **What Render changes, only with the setting on.** The meshes' `LineCheck` visibility is skipped, since subtraction can't restore light that was never added. The projected blob shadows (`bActorShadows`, `FindBrightest`) aren't drawn.

@@ -200,6 +200,92 @@ struct FHardwareStage
 };
 
 /*-----------------------------------------------------------------------------
+	The scene, for ray-traced shadows (PLAN.md M78).
+-----------------------------------------------------------------------------*/
+
+//
+// Triangles that stop light: their corners, three indices a triangle into
+// them, and each triangle's poly flags (a masked one stops light only where
+// its texture is opaque).
+//
+struct FTraceGeometry
+{
+	TArray<FVector>	Verts;
+	TArray<DWORD>	Indices;
+	TArray<DWORD>	PolyFlags;
+
+	INT NumTris() const
+	{
+		return PolyFlags.Num();
+	}
+	void AddTri( DWORD A, DWORD B, DWORD C, DWORD Flags )
+	{
+		INT i = Indices.Add( 3 );
+		Indices(i+0) = A;
+		Indices(i+1) = B;
+		Indices(i+2) = C;
+		PolyFlags.AddItem( Flags );
+	}
+
+	// Empties it, keeping the room it had, for a frame like the last.
+	void Reset()
+	{
+		Verts.Empty( Verts.Num() );
+		Indices.Empty( Indices.Num() );
+		PolyFlags.Empty( PolyFlags.Num() );
+	}
+	void Empty()
+	{
+		Verts.Empty();
+		Indices.Empty();
+		PolyFlags.Empty();
+	}
+};
+
+//
+// A mover: its brush's triangles, in the brush's own space, and where the
+// brush is this frame.
+//
+struct FTraceMover
+{
+	AMover*			Actor;
+	UModel*			Brush;			// Actor's, when it was taken.
+	FTraceGeometry	Geometry;
+	FLOAT			ToWorld[3][4];	// From the brush's space to the world's: three rows of x, y, z and a translation.
+	UBOOL			Visible;		// It is in the level this frame, and not hidden.
+};
+
+//
+// A mesh Render drew this frame, in the frame's mesh geometry: its corners,
+// in world space, from FirstVert, and its triangles from FirstTri, whose
+// indices count from FirstVert.
+//
+struct FTraceMesh
+{
+	AActor*	Actor;
+	INT		FirstVert, NumVerts;
+	INT		FirstTri, NumTris;
+};
+
+//
+// What shadows are traced against: the level's Bsp and movers, taken when
+// the level is first drawn, and the meshes and lights of the frame.
+//
+struct FTraceScene
+{
+	ULevel*				Level;		// Whose the Bsp and the movers are; NULL for none.
+	FTraceGeometry		World;		// The Bsp in world space, without the movers.
+	TArray<FTraceMover>	Movers;
+
+	// The frame's.
+	UBOOL				FrameTaken;	// The lights and the movers' places are this frame's.
+	FTraceGeometry		MeshGeometry;
+	TArray<FTraceMesh>	Meshes;
+	TArray<FTraceLight>	Lights;
+	UBOOL				Reported;	// The first frame of the level has been logged.
+};
+
+/*-----------------------------------------------------------------------------
 	UHardwareRenderDevice.
 -----------------------------------------------------------------------------*/
 
@@ -269,6 +355,9 @@ public:
 	// Stats.
 	INT				StatSurfs, StatPolys, StatTiles, StatBatches, StatUploads;
 
+	// What shadows are traced against, while RayTracing.
+	FTraceScene		Trace;
+
 	// Constructors.
 	void StaticConstructor();
 
@@ -300,6 +389,10 @@ public:
 	UBOOL SetDepthBias( FLOAT Bias );
 	UBOOL SetZBufferTest( EZBufferTest Test );
 	void PrecacheTexture( FTextureInfo& Info, DWORD PolyFlags );
+	UBOOL TracesShadows();
+	void TraceScene( FSceneNode* Frame, const FTraceLight* Lights, INT NumLights );
+	void TraceMesh( FSceneNode* Frame, AActor* Owner, const FVector* Verts, INT NumVerts, const FTraceTri* Tris, INT NumTris );
+	void TraceLevelGone( ULevel* Level );
 
 	// UHardwareRenderDevice interface: the drawing.
 	void SetBlending( DWORD PolyFlags );
@@ -311,6 +404,14 @@ public:
 	void RetireTextures();
 	void ReleaseTextures();
 	static DWORD PipelineKey( const FHardwareStates& S, UBOOL Lines );
+
+	// UHardwareRenderDevice interface: the scene shadows are traced against
+	// (TraceScene.cpp).
+	void TakeTraceLevel( ULevel* Level );
+	void TakeTraceMover( AMover* Mover );
+	void PlaceTraceMovers();
+	void StartTraceFrame();
+	void EndTraceFrame();
 
 	// UHardwareRenderDevice interface: what each device does with its API.
 

@@ -298,6 +298,37 @@ void URender::DrawLodMesh
 		return;
 	}
 
+	// A device that traces shadows takes every triangle drawn at this level
+	// of detail, seen or not, with each corner where it collapses to. The
+	// special triangle is no part of the mesh.
+	if( TracingMesh( Frame ) )
+	{
+		FTraceTri* Tris = New<FTraceTri>( GMem, Mesh->Faces.Num() );
+		INT NumTris = 0;
+		for( i=0; i<Mesh->Faces.Num(); i++ )
+		{
+			if( DoLOD && Mesh->FaceLevel(i) > VertexSubset )
+				continue;
+			FMeshFace& Face = Mesh->Faces(i);
+			FTraceTri& Tri  = Tris[NumTris];
+			for( INT v=0; v<3; v++ )
+			{
+				INT iWedge = Face.iWedge[v];
+				while( Mesh->Wedges(iWedge).iVertex >= VertexSubset )
+					iWedge = Mesh->CollapseWedgeThus(iWedge);
+				Tri.iVertex[v] = Mesh->Wedges(iWedge).iVertex;
+			}
+
+			// One that collapsed into a line is gone.
+			if( Tri.iVertex[0]!=Tri.iVertex[1] && Tri.iVertex[1]!=Tri.iVertex[2] && Tri.iVertex[2]!=Tri.iVertex[0] )
+			{
+				Tri.PolyFlags = ExtraFlags | Mesh->Materials(Face.MaterialIndex).PolyFlags;
+				NumTris++;
+			}
+		}
+		TraceMesh( Frame, Owner, Samples, VertexSubset, Tris, NumTris );
+	}
+
 	// Find the visible triangles. WedgePool holds each corner they use, at
 	// this level of detail, once it's known.
 	TArray<FMeshFaceSort> FacePool;

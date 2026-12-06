@@ -2109,6 +2109,71 @@ void FLightManager::FinishActor()
 }
 
 /*-----------------------------------------------------------------------------
+	Ray-traced shadows' lights.
+-----------------------------------------------------------------------------*/
+
+//
+// Gives a device that traces shadows (PLAN.md M78) the frame's level and
+// the lights in it, with the colors and brightness FLightInfo would light
+// with now, each of the kind AddLight makes it.
+//
+void URender::TraceScene( FSceneNode* Frame )
+{
+	guard(URender::TraceScene);
+	FMemMark Mark(GMem);
+	ULevel* Level  = Frame->Level;
+	UBOOL Realtime = (Frame->Viewport->Actor->ShowFlags & SHOW_PlayerCtrl)!=0;
+	FTraceLight* Lights = New<FTraceLight>( GMem, Level->Actors.Num() );
+	INT NumLights = 0;
+	for( INT i=0; i<Level->Actors.Num(); i++ )
+	{
+		// What AddLight takes, but for the effects that light nothing
+		// themselves (bump maps, distance fog).
+		AActor* Light = Level->Actors(i);
+		if
+		(	!Light
+		||	Light->bDeleteMe
+		||	Light->LightType==LT_None
+		||	Light->LightBrightness==0
+		||	Light->bIsGhost
+		||	Light->LightEffect==LE_OmniBumpMap
+		||	Light->LightEffect==LE_DistanceFog )
+			continue;
+
+		FTraceLight& T = Lights[NumLights++];
+		T.Actor		 = Light;
+		T.Location	 = Light->Location;
+		T.Direction	 = Light->GetViewRotation().Vector();
+		T.Radius	 = Light->WorldLightRadius();
+		T.Effect	 = Light->LightEffect<LE_MAX ? Light->LightEffect : LE_None;
+		T.Cone		 = Light->LightCone;
+		T.SpecialLit = Light->bSpecialLit;
+
+		// The color, as ComputeFromActor has it.
+		FLOAT Brightness = Light->LightBrightness/255.f;
+		GlobalLighting( Realtime, Light, Brightness, T.Color );
+		T.Color *= Brightness * Light->Level->Brightness;
+
+		// The kind, as AddLight has it for a surface of the level.
+		UBOOL IsTrigger = !Light->bStatic && Light->IsA(ATriggerLight::StaticClass());
+		const FLocalEffectEntry& Effect = FLightManager::Effects[T.Effect];
+		if( !IsTrigger && (Light->bDynamicLight || !(Light->bStatic || Light->bNoDelete)) )
+			T.Kind = TRACELIGHT_Moving;
+		else if
+		(	(Light->bStatic || IsTrigger)
+		&&	Light->LightType==LT_Steady
+		&&	!Effect.IsSpatialDynamic
+		&&	!Effect.IsMergeDynamic )
+			T.Kind = TRACELIGHT_Static;
+		else
+			T.Kind = TRACELIGHT_Dynamic;
+	}
+	Frame->Viewport->RenDev->TraceScene( Frame, Lights, NumLights );
+	Mark.Pop();
+	unguard;
+}
+
+/*-----------------------------------------------------------------------------
 	The lighting subsystem.
 -----------------------------------------------------------------------------*/
 

@@ -286,6 +286,8 @@ void UHardwareRenderDevice::Lock( FPlane InFlashScale, FPlane InFlashFog, FPlane
 	HitData		= InHitData;
 	HitSize		= InHitSize;
 	StatSurfs = StatPolys = StatTiles = StatBatches = StatUploads = 0;
+	if( RayTracing )
+		StartTraceFrame();
 	BeginFrame( ScreenClear );
 	BatchStateValid	= 0;
 	InFrame			= 1;
@@ -297,6 +299,8 @@ void UHardwareRenderDevice::Unlock( UBOOL Blit )
 	guard(UHardwareRenderDevice::Unlock);
 	FlushBatch();
 	InFrame = 0;
+	if( RayTracing )
+		EndTraceFrame();
 	EndFrame( Blit );
 	if( HitSize )
 		*HitSize = 0;
@@ -329,6 +333,9 @@ void UHardwareRenderDevice::GetStats( TCHAR* Result )
 	guard(UHardwareRenderDevice::GetStats);
 	appSprintf( Result, TEXT("surf=%03i poly=%03i tile=%03i batches=%03i uploads=%03i textures=%i"),
 		StatSurfs, StatPolys, StatTiles, StatBatches, StatUploads, Textures.Num() );
+	if( RayTracing )
+		appSprintf( Result + appStrlen(Result), TEXT(" traced: lights=%i meshes=%i meshtris=%i"),
+			Trace.Lights.Num(), Trace.Meshes.Num(), Trace.MeshGeometry.NumTris() );
 	unguard;
 }
 
