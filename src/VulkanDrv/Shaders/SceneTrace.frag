@@ -26,6 +26,14 @@
 // pixel traces a ray to each of the four, against everything but the mesh
 // itself, and takes off the shares of those blocked beyond that shortfall.
 //
+// With soft shadows (PLAN.md M79), a light is a small sphere rather than a
+// point: each pixel traces a few rays to points spread over it, and takes
+// off the share of the light that the blocked ones stand for. With ambient
+// occlusion, a few rays over the hemisphere the pixel faces find what is
+// near it, and the light it has is darkened by how much they hide. The
+// rays are spread differently from pixel to pixel, but the same from frame
+// to frame, and each 2x2 block of pixels shares what its four found.
+//
 // A masked surface stops a ray only where its texture is opaque
 // (TraceMask.glsl). The Bsp's masked surfaces are an instance apart from the
 // rest of it, which only a ray to a light that moves tests: the light maps
@@ -57,6 +65,8 @@ struct FTraceLight
 	uint	Ignore;		// Its own actor's instance, which doesn't shadow it.
 	uint	Moves;		// It moves: the Bsp's masked surfaces shadow it.
 	uint	Pad;
+	vec4	RoomLo;		// With soft shadows, how far its sphere reaches towards -X, -Y and -Z; w: its radius.
+	vec4	RoomHi;		// And towards +X, +Y and +Z.
 };
 layout(buffer_reference, std430, buffer_reference_align=16) readonly buffer FTraceLights
 {
@@ -108,6 +118,15 @@ const uint MaxActorLights = 4u;
 // RTDEBUG's views (HardwareDrv.h, ETraceDebug).
 const uint DebugShadow	= 1u;
 const uint DebugLights	= 2u;
+const uint DebugAO		= 4u;
+
+// Soft shadows and ambient occlusion (PLAN.md M79).
+const uint	SoftSamples	= 4u;		// Rays a pixel traces to each light's sphere.
+const uint	AOSamples	= 8u;		// Rays a pixel traces over its hemisphere.
+const float	AORadius	= 96.0;		// How near, in the world, what hides the hemisphere counts.
+const float	AOStrength	= 1.0;		// How much of the light a hemisphere hidden all round takes.
+const float	GoldenAngle	= 2.39996323;
+const float	TwoPi		= 6.28318531;
 
 // The light effects with a shape of their own (ELightEffect).
 const uint LE_StaticSpot	= 8u;
@@ -221,6 +240,147 @@ bool Blocked( FTraceFrame Frame, vec3 Start, vec3 Dir, float Far, uint Mask, uin
 }
 
 //
+// How far along Dir, up to Far, the nearest thing is that any ray sees, but
+// the instance Ignore, past the holes of masked surfaces; Far if nothing is.
+//
+float Nearest( FTraceFrame Frame, vec3 Start, vec3 Dir, float Far, uint Ignore )
+{
+	uint Flags = Ignore!=NoInstance ? gl_RayFlagsNoOpaqueEXT : gl_RayFlagsNoneEXT;
+	rayQueryEXT Query;
+	rayQueryInitializeEXT( Query, Scene, Flags, MaskAll, Start, 0.0, Dir, Far );
+	while( rayQueryProceedEXT(Query) )
+	{
+		if( rayQueryGetIntersectionInstanceCustomIndexEXT(Query, false)==Ignore )
+			continue;
+		if
+		(	HitStops
+			(
+				Frame,
+				uint( rayQueryGetIntersectionInstanceIdEXT(Query, false) ),
+				uint( rayQueryGetIntersectionGeometryIndexEXT(Query, false) ),
+				uint( rayQueryGetIntersectionPrimitiveIndexEXT(Query, false) ),
+				rayQueryGetIntersectionBarycentricsEXT( Query, false )
+			) )
+			rayQueryConfirmIntersectionEXT( Query );
+	}
+	if( rayQueryGetIntersectionTypeEXT(Query, true)==gl_RayQueryCommittedIntersectionNoneEXT )
+		return Far;
+	return rayQueryGetIntersectionTEXT( Query, true );
+}
+
+//
+// A number from 0 to 1 that changes from pixel to pixel in a pattern with
+// little of the same number together (interleaved gradient noise), and not
+// from frame to frame. Each Salt gives another.
+//
+float PixelNoise( float Salt )
+{
+	vec2 Pixel = floor( gl_FragCoord.xy ) + Salt * 5.588238;
+	return fract( 52.9829189 * fract(dot(Pixel, vec2(0.06711056, 0.00583715))) );
+}
+
+//
+// Two directions across N, square to it and to each other.
+//
+void Across( vec3 N, out vec3 U, out vec3 V )
+{
+	vec3 Up = abs( N.z )<0.9 ? vec3( 0.0, 0.0, 1.0 ) : vec3( 1.0, 0.0, 0.0 );
+	U = normalize( cross(Up, N) );
+	V = cross( N, U );
+}
+
+//
+// The mean of Value over the pixel's 2x2 block, which every pixel of the
+// block must ask for together: the difference across the block, halved,
+// takes each pixel to the mean of itself and its neighbour, first along X,
+// then along Y.
+//
+vec3 QuadMean( vec3 Value )
+{
+	vec3 DX	 = dFdxFine( Value ) * 0.5;
+	vec3 Row = (int( gl_FragCoord.x ) & 1)==0 ? Value + DX : Value - DX;
+	vec3 DY	 = dFdyFine( Row ) * 0.5;
+	return (int( gl_FragCoord.y ) & 1)==0 ? Row + DY : Row - DY;
+}
+
+//
+// How much of light L's sphere something hides from P, from 0 to 1. Its
+// SoftSamples points are spread over the disc across the way from P to it,
+// turned by Turn (0 to 1), and each kept to its room. The rays start Off
+// from P: out of the surface, along Out, or, Towards, towards each point.
+//
+float SoftBlocked( FTraceFrame Frame, vec3 P, vec3 Out, float Off, bool Towards, FTraceLight L, uint Mask, uint Also, float Turn )
+{
+	vec3 Axis = L.Location.xyz - P;
+	if( !(dot(Axis, Axis)>1.0) )
+		return 0.0;
+	vec3 U, V;
+	Across( normalize(Axis), U, V );
+	float Hidden = 0.0;
+	for( uint i=0u; i<SoftSamples; i++ )
+	{
+		float R		= L.RoomLo.w * sqrt( (float(i) + 0.5) / float(SoftSamples) );
+		float A		= float(i) * GoldenAngle + Turn * TwoPi;
+		vec3 Offset	= (U * cos(A) + V * sin(A)) * R;
+		vec3 Target	= L.Location.xyz + clamp( Offset, -L.RoomLo.xyz, L.RoomHi.xyz );
+		vec3 FromP	= Target - P;
+		vec3 Start	= P + Out * Off;
+		if( Towards && dot(FromP, FromP)>1.0 )
+			Start = P + FromP * (inversesqrt( dot(FromP, FromP) ) * Off);
+		vec3 ToLight = Target - Start;
+		float Dist	 = length( ToLight );
+		if( Dist<=2.0 )
+			continue;
+		if( Blocked(Frame, Start, ToLight / Dist, Dist - 1.0, Mask, L.Ignore, Also) )
+			Hidden += 1.0;
+	}
+	return Hidden / float( SoftSamples );
+}
+
+//
+// How much of the hemisphere over P, facing N, what is within AORadius
+// hides, from 0 to 1, the nearer the more: AOSamples rays, spread as the
+// cosine of their angle from N goes (a disc's points, lifted onto the
+// hemisphere), turned from pixel to pixel. Everything stops them but the
+// instance Ignore: a mesh's own triangles are too few and too flat to hide
+// the hemisphere where they meet as a finer surface would, and would only
+// mark out their seams.
+//
+float Occlusion( FTraceFrame Frame, vec3 P, vec3 N, float Off, uint Ignore )
+{
+	vec3 U, V;
+	Across( N, U, V );
+	float Turn	= PixelNoise( 7.0 ) * TwoPi;
+	vec3 Start	= P + N * Off;
+	float Hidden = 0.0;
+	for( uint i=0u; i<AOSamples; i++ )
+	{
+		float R2 = (float(i) + 0.5) / float( AOSamples );
+		float R	 = sqrt( R2 );
+		float A	 = float(i) * GoldenAngle + Turn;
+		vec3 Dir = U * (R * cos(A)) + V * (R * sin(A)) + N * sqrt( 1.0 - R2 );
+		Hidden	+= 1.0 - Nearest( Frame, Start, Dir, AORadius, Ignore ) / AORadius;
+	}
+	return Hidden / float( AOSamples );
+}
+
+//
+// What the light at a pixel is scaled by for the ambient occlusion, from
+// the pixel's own and its 2x2 block's: 1 where nothing is near.
+//
+float AOScale( FTraceFrame Frame, vec3 P, vec3 N, float Off, uint Ignore, uint Debug )
+{
+	float Hidden = QuadMean( vec3(Occlusion( Frame, P, N, Off, Ignore )) ).x;
+	float Scale	 = 1.0 - AOStrength * clamp( Hidden, 0.0, 1.0 );
+	if( Debug==DebugAO )
+	{
+		TraceDebugColor = vec3( Scale );
+		TraceDebugShown = true;
+	}
+	return Scale;
+}
+
+//
 // The pixel in the world, as a view with these axes sees it, and Z, its
 // distance ahead: its depth is 1/W, and across the view it is as far from
 // the centre as the projection put it.
@@ -323,6 +483,7 @@ vec3 Shadowed( vec3 LightMap )
 	vec3 Out	= dot( N, Surf.Origin.xyz - P )<0.0 ? -N : N;
 	vec3 Taken	= vec3( 0.0 );
 	int Traced	= 0;
+	bool Soft	= (C.Flags & SCENE_SoftShadows)!=0u;
 	for( int k=0; k<4; k++ )
 	{
 		if( Power[k]<=0.0 )
@@ -340,11 +501,19 @@ vec3 Shadowed( vec3 LightMap )
 		vec3 Dir	= ToLight / Dist;
 		float Far	= Dist - 1.0;
 		Traced++;
+		uint Mask = IsBaked ? MaskMover|MaskMesh : LightMask( L );
+
+		// Whether the light map has the light at all goes by its centre,
+		// as the shadow bits were made.
 		if( IsBaked && Blocked( Frame, Start, Dir, Far, MaskWorld, NoInstance, NoInstance ) )
 			Expected -= Strong[k];
-		else if( Blocked( Frame, Start, Dir, Far, IsBaked ? MaskMover|MaskMesh : LightMask(L), L.Ignore, Surf.Ignore ) )
+		else if( Soft )
+			Taken += Strong[k] * SoftBlocked( Frame, P, Out, Off, Surf.Masked!=0u, L, Mask, Surf.Ignore, PixelNoise(float(k)) );
+		else if( Blocked( Frame, Start, Dir, Far, Mask, L.Ignore, Surf.Ignore ) )
 			Taken += Strong[k];
 	}
+	if( Soft )
+		Taken = QuadMean( Taken );
 
 	// Where the light map has less than its lights should give it, as where
 	// they add up past what a channel holds (Merge stops each at 127), or
@@ -352,6 +521,8 @@ vec3 Shadowed( vec3 LightMap )
 	// is taken beyond that shortfall comes off.
 	vec3 Short	= max( Expected - LightMap, vec3(0.0) );
 	vec3 Result	= max( LightMap - max(Taken - Short, vec3(0.0)), vec3(0.0) );
+	if( (C.Flags & SCENE_AO)!=0u )
+		Result *= AOScale( Frame, P, Out, Off, NoInstance, Surf.Debug );
 	ShowTraceDebug( Surf.Debug, LightMap, Result, Traced );
 	return Result;
 }
@@ -372,6 +543,18 @@ vec3 MeshShadowed( vec3 Lit, vec4 Shares, vec3 Short )
 	float Z;
 	vec3 P = PixelInWorld( Mesh.Origin, Mesh.XAxis, Mesh.YAxis, Mesh.ZAxis, Z );
 
+	// The triangle's plane, facing the eye, from how P changes across the
+	// pixel's block, for the ambient occlusion.
+	vec3 N = vec3( 0.0, 0.0, 1.0 );
+	if( (C.Flags & SCENE_AO)!=0u )
+	{
+		vec3 Normal = cross( dFdxFine(P), dFdyFine(P) );
+		if( dot(Normal, Normal)>0.0 )
+			N = normalize( Normal );
+		if( dot(N, Mesh.Origin.xyz - P)<0.0 )
+			N = -N;
+	}
+
 	// A ray to each, from a little way towards it (further further away,
 	// where the depth is coarser) to just short of it, past everything but
 	// the mesh itself and the light's own actor. The mesh's corners are
@@ -379,6 +562,7 @@ vec3 MeshShadowed( vec3 Lit, vec4 Shares, vec3 Short )
 	vec3 Taken	= vec3( 0.0 );
 	int Traced	= 0;
 	float Off	= 0.5 + Z * (1.0/2048.0);
+	bool Soft	= (C.Flags & SCENE_SoftShadows)!=0u;
 	for( uint k=0u; k<NumLights; k++ )
 	{
 		float Share = Shares[k];
@@ -391,12 +575,18 @@ vec3 MeshShadowed( vec3 Lit, vec4 Shares, vec3 Short )
 			continue;
 		vec3 Dir = ToLight / Dist;
 		Traced++;
-		if( Blocked( Frame, P + Dir * Off, Dir, Dist - Off - 1.0, LightMask(L), L.Ignore, Mesh.Ignore ) )
+		if( Soft )
+			Taken += Share * Mesh.Color[k].rgb * SoftBlocked( Frame, P, vec3(0.0), Off, true, L, LightMask(L), Mesh.Ignore, PixelNoise(float(k)) );
+		else if( Blocked( Frame, P + Dir * Off, Dir, Dist - Off - 1.0, LightMask(L), L.Ignore, Mesh.Ignore ) )
 			Taken += Share * Mesh.Color[k].rgb;
 	}
+	if( Soft )
+		Taken = QuadMean( Taken );
 
 	// Only what is taken beyond the shortfall comes off, as on a light map.
 	vec3 Result = max( Lit - max(Taken - Short, vec3(0.0)), vec3(0.0) );
+	if( (C.Flags & SCENE_AO)!=0u )
+		Result *= AOScale( Frame, P, N, Off, Mesh.Ignore, Mesh.Debug );
 	ShowTraceDebug( Mesh.Debug, Lit, Result, Traced );
 	return Result;
 }

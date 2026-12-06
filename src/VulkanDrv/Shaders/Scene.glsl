@@ -10,6 +10,8 @@ const uint SCENE_AlphaTest			= 16u;	// Alpha must be over a half to draw.
 const uint SCENE_Fog				= 32u;	// Table fog.
 const uint SCENE_Shadows			= 64u;	// Traced shadows come off the light map (SceneTrace.frag only).
 const uint SCENE_MeshShadows		= 128u;	// Traced shadows come off a mesh's diffuse color (SceneTrace.frag only).
+const uint SCENE_AO				= 256u;	// With either, traced ambient occlusion darkens it as well (SceneTrace.frag only).
+const uint SCENE_SoftShadows		= 512u;	// With either, its lights are spheres, and their shadows soft (SceneTrace.frag only).
 
 layout(push_constant) uniform SceneConstants
 {

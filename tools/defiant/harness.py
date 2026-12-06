@@ -13,6 +13,7 @@ Everything a test writes is derived from the game, so it all stays in
   shots/<map>/          screenshot references: cameras.txt and one PNG a camera,
                         with brightened copies to look at in view/
   shots-rt/<map>/       the same cameras with ray-traced shadows (PLAN.md M78)
+  shots-rt-full/<map>/  ... with ambient occlusion and soft shadows as well (M79)
   replays/<name>/       replay references: input.txt, map.txt, state.txt.gz
   runs/<timestamp>/     each test run's output
 """
@@ -104,8 +105,13 @@ def shots_override_dir() -> Path | None:
 # build took, on lavapipe, reviewed by eye, since the original has none.
 SHOTS_RT = ROOT / "shots-rt"
 
+# The same with ambient occlusion and soft shadows as well (PLAN.md M79).
+SHOTS_RT_FULL = ROOT / "shots-rt-full"
+
 # What the device logs when it traces shadows.
 RAY_TRACING_ON = "Vulkan: ray-traced shadows on"
+AO_ON = "Vulkan: ray-traced ambient occlusion on"
+SOFT_SHADOWS_ON = "Vulkan: soft shadows on"
 
 INI = "Harness.ini"
 USER_INI = "HarnessUser.ini"
@@ -205,14 +211,18 @@ def edit_ini(text: str, changes: dict[str, dict[str, str]]) -> str:
     return "\r\n".join(out) + "\r\n"
 
 
-def write_inis(rt: bool = False) -> None:
+def write_inis(rt: bool = False, rt_full: bool = False) -> None:
     """Make Harness.ini and HarnessUser.ini afresh from the copy's own;
-    with rt, with ray-traced shadows on."""
+    with rt, with ray-traced shadows on; with rt_full, with ambient
+    occlusion and soft shadows as well."""
     sysdir = system_dir()
     ds9 = (sysdir / "DS9.ini").read_text(encoding="latin-1")
     changes = {section: dict(keys) for section, keys in INI_CHANGES.items()}
     if rt:
         changes["VulkanDrv.VulkanRenderDevice"]["RayTracedShadows"] = "True"
+    if rt and rt_full:
+        changes["VulkanDrv.VulkanRenderDevice"]["RayTracedAO"] = "True"
+        changes["VulkanDrv.VulkanRenderDevice"]["RayTracedSoftShadows"] = "True"
     (sysdir / INI).write_text(edit_ini(ds9, changes), encoding="latin-1", newline="")
     shutil.copyfile(sysdir / "User.ini", sysdir / USER_INI)
 

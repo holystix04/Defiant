@@ -112,6 +112,8 @@ struct FVulkanTraceLight
 	DWORD	Ignore;			// The custom index of its own actor's instance, which doesn't shadow it, or NO_INSTANCE.
 	DWORD	Moves;			// It moves (TRACELIGHT_Moving): the Bsp's masked surfaces shadow it.
 	DWORD	Pad;
+	FLOAT	RoomLo[4];		// With soft shadows, how far its sphere reaches towards -X, -Y and -Z (FTraceLightRoom); w: its radius.
+	FLOAT	RoomHi[4];		// And towards +X, +Y and +Z.
 };
 
 //
@@ -1195,6 +1197,12 @@ void UVulkanRenderDevice::WriteTraceLights()
 		DWORD* Own			= Instances.Find( L.Actor );
 		Out.Ignore			= Own ? *Own : NO_INSTANCE;
 		Out.Moves			= L.Kind==TRACELIGHT_Moving;
+		if( i<Trace.LightRooms.Num() )
+		{
+			const FTraceLightRoom& Room = Trace.LightRooms(i);
+			Out.RoomLo[0] = Room.Lo.X; Out.RoomLo[1] = Room.Lo.Y; Out.RoomLo[2] = Room.Lo.Z; Out.RoomLo[3] = TRACE_LIGHT_SIZE;
+			Out.RoomHi[0] = Room.Hi.X; Out.RoomHi[1] = Room.Hi.Y; Out.RoomHi[2] = Room.Hi.Z;
+		}
 	}
 	unguard;
 }

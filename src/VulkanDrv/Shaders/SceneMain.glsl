@@ -35,6 +35,12 @@ void main()
 		// diffuse color, less what the shadows take; nothing is traced where
 		// the alpha test will throw the pixel away.
 		bool Kept = !((C.Flags & SCENE_AlphaTest)!=0u && !(Texel.a * Diffuse.a > 127.0/255.0));
+
+		// Soft shadows and ambient occlusion share their rays across each
+		// 2x2 block of pixels, so with either every pixel of the draw
+		// traces, kept or not.
+		bool Shared = (C.Flags & (SCENE_AO|SCENE_SoftShadows))!=0u;
+		Kept = Kept || Shared;
 		if( (C.Flags & SCENE_Shadows)!=0u && Kept )
 		{
 			if( (C.Flags & SCENE_Texture1)!=0u )

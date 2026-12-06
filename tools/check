@@ -5,7 +5,8 @@
     tools/check --smoke               ... and the run-time gates on one build:
                                       smoke, screenshot and replay tests
     tools/check --smoke --build x64   ... on another build (see below)
-    tools/check --smoke --rt          ... and the screenshots with ray-traced shadows
+    tools/check --smoke --rt          ... and the screenshots with ray-traced shadows,
+                                      without and with AO and soft shadows
     tools/check --only x64-gcc        just this build (repeatable)
     tools/check --update-warnings     take the builds' warnings as the new baselines
 
@@ -33,7 +34,9 @@
    a gate with no references fails and says how to take them.
 4. With --rt as well, the screenshot test with ray-traced shadows on
    (tools/screenshot_test --rt), against harness/shots-rt/: every PR that
-   touches the ray tracing runs it (PLAN.md M78).
+   touches the ray tracing runs it (PLAN.md M78); and again with ambient
+   occlusion and soft shadows on (tools/screenshot_test --rt-full), against
+   harness/shots-rt-full/ (PLAN.md M79).
 """
 
 from __future__ import annotations
@@ -216,6 +219,11 @@ def main() -> None:
                 failures.append("no ray-traced screenshot references; take them with tools/screenshot_test --rt --record")
             elif not run(TOOLS / "screenshot_test", "--rt"):
                 failures.append("the screenshot test with ray-traced shadows (tools/screenshot_test --rt)")
+            step("screenshot test with ambient occlusion and soft shadows")
+            if not any(harness.SHOTS_RT_FULL.glob("*/*.png")):
+                failures.append("no references with ambient occlusion and soft shadows; take them with tools/screenshot_test --rt-full --record")
+            elif not run(TOOLS / "screenshot_test", "--rt-full"):
+                failures.append("the screenshot test with ambient occlusion and soft shadows (tools/screenshot_test --rt-full)")
 
     for f in failures:
         print(f"check: FAILED: {f}")

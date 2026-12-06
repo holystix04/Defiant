@@ -104,6 +104,13 @@ In [VulkanDrv.VulkanRenderDevice], which the game adds to DS9.ini, and in
       their holes, and lights no longer shine through walls. It needs a
       card that traces rays (in Vulkan, with ray queries) and only Vulkan
       draws them; elsewhere the game draws as before.
+  RayTracedAO=False
+      With RayTracedShadows, True darkens corners, creases and the ground
+      under things as well (ambient occlusion), traced the same way.
+  RayTracedSoftShadows=False
+      With RayTracedShadows, True softens the shadows' edges, the more the
+      further from what casts them, as lights have a size. Both cost frame
+      rate on top of RayTracedShadows.
 
 Brightness is the game's own setting (F11, or the menus); it no longer
 changes the whole desktop's gamma.

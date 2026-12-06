@@ -277,7 +277,7 @@ UBOOL UD3D12RenderDevice::CreateDevice()
 
 	// Ray tracing would need DXR, Shader Model 6.5 and DXC (PLAN.md M78);
 	// this device draws without it.
-	if( RayTracedShadows )
+	if( RayTracedShadows || RayTracedAO || RayTracedSoftShadows )
 		debugf( NAME_Init, TEXT("Direct3D 12: no ray-traced shadows (only VulkanDrv traces them)") );
 
 	// The descriptor heaps.
