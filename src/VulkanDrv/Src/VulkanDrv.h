@@ -64,8 +64,8 @@ struct FVulkanAccel
 struct FVulkanMeshAccel
 {
 	AActor*			Actor;
-	INT				NumVerts, NumTris;
-	DWORD			IndexCrc;		// Of its triangles' indices: a refit needs the same ones.
+	INT				NumVerts, NumTris, NumMasked;
+	DWORD			IndexCrc;		// Of its triangles' indices, the masked ones' too: a refit needs the same ones.
 	FVulkanAccel	Accel;
 	INT				Refits;			// Since it was last built.
 	INT				LastFrame;		// The last frame it was drawn in.
@@ -145,6 +145,7 @@ class UVulkanRenderDevice : public UHardwareRenderDevice
 	INT					TraceSerial;		// Trace.Serial the level's structures were built for.
 	INT					TraceFrameCount;
 	FVulkanAccel		WorldAccel;
+	FVulkanAccel		WorldMaskedAccel;	// The Bsp's masked triangles, apart, since rays that test only movers and meshes test these.
 	TArray<FVulkanAccel> MoverAccels;		// One each of Trace.Movers, by index.
 	TArray<FVulkanMeshAccel> MeshAccels;
 	FVulkanAccel		SceneAccel;			// The top level.
@@ -163,6 +164,14 @@ class UVulkanRenderDevice : public UHardwareRenderDevice
 	VkPipeline			TraceDebugPipeline;
 	VkShaderModule		SceneTraceFrag;		// The scene's fragment shader for light maps with shadows.
 
+	// The masked textures' masks, one after another, in a buffer kept while
+	// the level's masks stay the same (Trace.Serial and how many it has).
+	VkBuffer			MaskBuffer;
+	VmaAllocation		MaskAllocation;
+	VkDeviceAddress		MaskAddress;
+	TArray<DWORD>		MaskOffsets;		// Where each of Trace.Masks starts in it, in 32-bit words.
+	INT					MaskSerial;
+
 	// The frame's draws that trace shadows: whether they have started (and
 	// with them, the top level they trace may no longer be made again this
 	// frame), whether its set is bound, and the frame's lights, in its
@@ -171,6 +180,8 @@ class UVulkanRenderDevice : public UHardwareRenderDevice
 	UBOOL				TraceSetBound;
 	struct FVulkanTraceLight* TraceLights;
 	VkDeviceAddress		TraceLightsAddress;
+	struct FVulkanTraceFrame* TraceFrameRecord;	// What the frame's records share, in its memory, written with its top level.
+	VkDeviceAddress		TraceFrameAddress;
 
 	// Constructors.
 	UVulkanRenderDevice();
@@ -231,6 +242,8 @@ class UVulkanRenderDevice : public UHardwareRenderDevice
 	void DestroyAccel( FVulkanAccel& Accel );
 	void ReleaseMeshAccels( UBOOL All );
 	void BuildTraceScene();
+	void UploadTraceMasks();
+	void ReleaseTraceMasks();
 	void DrawTraceDebug();
 };
 

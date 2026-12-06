@@ -1363,6 +1363,8 @@ void UVulkanRenderDevice::BeginFrame( FPlane ScreenClear )
 	TraceSetBound		= 0;
 	TraceLights			= NULL;
 	TraceLightsAddress	= 0;
+	TraceFrameRecord	= NULL;
+	TraceFrameAddress	= 0;
 	unguard;
 }
 

@@ -214,19 +214,37 @@ struct FHardwareStage
 -----------------------------------------------------------------------------*/
 
 //
+// A masked triangle: the mask of its texture, by its index in the scene's
+// Masks, and where its corners are on the texture, as fractions of it (1 is
+// once across), in the order of its corners' indices.
+//
+struct FTraceMaskedTri
+{
+	INT		Mask;
+	FLOAT	UV[3][2];
+};
+
+//
 // Triangles that stop light: their corners, three indices a triangle into
-// them, and each triangle's poly flags (a masked one stops light only where
-// its texture is opaque).
+// them, and each triangle's poly flags; and the masked ones, which stop it
+// only where their textures are opaque, after them, with three indices
+// each into the same corners.
 //
 struct FTraceGeometry
 {
 	TArray<FVector>	Verts;
 	TArray<DWORD>	Indices;
 	TArray<DWORD>	PolyFlags;
+	TArray<DWORD>	MaskedIndices;
+	TArray<FTraceMaskedTri> Masked;
 
 	INT NumTris() const
 	{
 		return PolyFlags.Num();
+	}
+	INT NumMasked() const
+	{
+		return Masked.Num();
 	}
 	void AddTri( DWORD A, DWORD B, DWORD C, DWORD Flags )
 	{
@@ -236,6 +254,14 @@ struct FTraceGeometry
 		Indices(i+2) = C;
 		PolyFlags.AddItem( Flags );
 	}
+	void AddMaskedTri( DWORD A, DWORD B, DWORD C, const FTraceMaskedTri& Tri )
+	{
+		INT i = MaskedIndices.Add( 3 );
+		MaskedIndices(i+0) = A;
+		MaskedIndices(i+1) = B;
+		MaskedIndices(i+2) = C;
+		Masked.AddItem( Tri );
+	}
 
 	// Empties it, keeping the room it had, for a frame like the last.
 	void Reset()
@@ -243,14 +269,33 @@ struct FTraceGeometry
 		Verts.Empty( Verts.Num() );
 		Indices.Empty( Indices.Num() );
 		PolyFlags.Empty( PolyFlags.Num() );
+		MaskedIndices.Empty( MaskedIndices.Num() );
+		Masked.Empty( Masked.Num() );
 	}
 	void Empty()
 	{
 		Verts.Empty();
 		Indices.Empty();
 		PolyFlags.Empty();
+		MaskedIndices.Empty();
+		Masked.Empty();
 	}
 };
+
+//
+// Where a masked texture is opaque: a bit a texel, set where the texel is
+// drawn (a palette's first color is a hole, as the alpha test has it), in
+// rows of USize. The level of detail is the finest no bigger than
+// TRACE_MASK_SIZE a side.
+//
+struct FTraceMask
+{
+	UTexture*		Texture;
+	INT				USize, VSize;
+	FLOAT			UTile, VTile;	// How far in the world the texture spans on the Bsp before it repeats, at its DrawScale.
+	TArray<DWORD>	Bits;
+};
+#define TRACE_MASK_SIZE		1024
 
 //
 // A mover: its brush's triangles, in the brush's own space, and where the
@@ -268,13 +313,14 @@ struct FTraceMover
 //
 // A mesh Render drew this frame, in the frame's mesh geometry: its corners,
 // in world space, from FirstVert, and its triangles from FirstTri, whose
-// indices count from FirstVert.
+// indices count from FirstVert (its masked ones' too).
 //
 struct FTraceMesh
 {
 	AActor*	Actor;
 	INT		FirstVert, NumVerts;
 	INT		FirstTri, NumTris;
+	INT		FirstMasked, NumMasked;	// Its masked triangles, from FirstMasked in the geometry's.
 	INT		Instance;	// The index of its actor's first mesh in the frame's, which all its actor's meshes go by.
 };
 
@@ -318,6 +364,7 @@ struct FTraceSurface
 	FTraceView	View;		// The frame it is drawn in, to find each pixel in the world.
 	FVector		Normal;		// Its plane's, in world space.
 	INT			Mover;		// The mover it is part of, by its index in Movers, or INDEX_NONE; a mover doesn't shadow itself.
+	UBOOL		Masked;		// It is masked: a sheet with holes, lit from both sides, whose rays start towards the light, not the eye.
 	INT			NumLights;
 	INT			Lights[TRACE_SURFACE_LIGHTS];	// By their index in the frame's Lights.
 	UBOOL		Baked[TRACE_SURFACE_LIGHTS];	// The light map has the Bsp's shadows in this light.
@@ -350,6 +397,11 @@ struct FTraceScene
 	INT					Serial;		// Counts the levels taken and let go, so a device knows its own copy is stale.
 	FTraceGeometry		World;		// The Bsp in world space, without the movers.
 	TArray<FTraceMover>	Movers;
+
+	// The masked textures the level's triangles and the meshes' have, which
+	// are kept with the level, by their index in Masks.
+	TArray<FTraceMask>	Masks;
+	TMap<UTexture*,INT>	MaskIndex;
 
 	// The frame's.
 	UBOOL				FrameTaken;	// The lights, the view and the movers' places are this frame's.
@@ -507,6 +559,7 @@ public:
 	// (TraceScene.cpp).
 	void TakeTraceLevel( ULevel* Level );
 	void TakeTraceMover( AMover* Mover );
+	INT TraceMask( UTexture* Texture );
 	void PlaceTraceMovers();
 	void StartTraceFrame();
 	void EndTraceFrame();

@@ -317,12 +317,21 @@ void URender::DrawLodMesh
 				while( Mesh->Wedges(iWedge).iVertex >= VertexSubset )
 					iWedge = Mesh->CollapseWedgeThus(iWedge);
 				Tri.iVertex[v] = Mesh->Wedges(iWedge).iVertex;
+				Tri.U[v] = Mesh->Wedges(iWedge).TexUV.U / 256.f;
+				Tri.V[v] = Mesh->Wedges(iWedge).TexUV.V / 256.f;
 			}
 
-			// One that collapsed into a line is gone.
+			// One that collapsed into a line is gone. A masked one has the
+			// texture it is drawn with, unless it is mapped from its
+			// surroundings.
 			if( Tri.iVertex[0]!=Tri.iVertex[1] && Tri.iVertex[1]!=Tri.iVertex[2] && Tri.iVertex[2]!=Tri.iVertex[0] )
 			{
-				Tri.PolyFlags = ExtraFlags | Mesh->Materials(Face.MaterialIndex).PolyFlags;
+				const FMeshMaterial& Material = Mesh->Materials(Face.MaterialIndex);
+				UTexture* Texture = TraceSkin( Frame, Owner, Mesh, Material.TextureIndex );
+				Tri.PolyFlags = ExtraFlags | Material.PolyFlags;
+				if( Owner->Style==STY_PartialMasked && Texture )
+					Tri.PolyFlags |= Texture->PolyFlags;
+				Tri.Texture = (Tri.PolyFlags & (PF_Masked|PF_Environment))==PF_Masked ? Texture : NULL;
 				NumTris++;
 			}
 		}

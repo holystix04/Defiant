@@ -26,17 +26,25 @@
 // pixel traces a ray to each of the four, against everything but the mesh
 // itself, and takes off the shares of those blocked beyond that shortfall.
 //
+// A masked surface stops a ray only where its texture is opaque
+// (TraceMask.glsl). The Bsp's masked surfaces are an instance apart from the
+// rest of it, which only a ray to a light that moves tests: the light maps
+// were made as if they weren't there, and lamps that stay put stand in
+// masked fittings that would throw bars of shadow all round them.
+//
 
 #include "Scene.glsl"
+#include "TraceMask.glsl"
 
 layout(set=2, binding=0) uniform accelerationStructureEXT Scene;
 
 // What an instance is, and the masks that leave a kind out of a ray
 // (VulkanTrace.cpp has the same).
-const uint MaskWorld	= 0x01u;
-const uint MaskMover	= 0x02u;
-const uint MaskMesh		= 0x04u;
-const uint MaskAll		= 0xffu;
+const uint MaskWorld		= 0x01u;
+const uint MaskMover		= 0x02u;
+const uint MaskMesh			= 0x04u;
+const uint MaskWorldMasked	= 0x08u;
+const uint MaskAll			= 0xffu;
 const uint NoInstance	= 0xffffffffu;
 
 // A light of the frame (VulkanTrace.cpp, FVulkanTraceLight).
@@ -47,7 +55,8 @@ struct FTraceLight
 	vec4	Direction;	// Where a spotlight points; w: the sine of its cone's edge.
 	uint	Effect;		// ELightEffect.
 	uint	Ignore;		// Its own actor's instance, which doesn't shadow it.
-	uint	Pad0, Pad1;
+	uint	Moves;		// It moves: the Bsp's masked surfaces shadow it.
+	uint	Pad;
 };
 layout(buffer_reference, std430, buffer_reference_align=16) readonly buffer FTraceLights
 {
@@ -67,6 +76,8 @@ layout(buffer_reference, std430, buffer_reference_align=16) readonly buffer FTra
 	uint			NumLights;
 	uint			Debug;		// ETraceDebug.
 	uint			FrameLights;	// How many Lights has.
+	FTraceFrame		Frame;		// The frame's tables.
+	uint			Masked;		// It is masked: its rays start towards the light.
 	uint			Light[];	// Each light's index in Lights, and Baked.
 };
 const uint Baked = 0x80000000u;
@@ -87,7 +98,7 @@ layout(buffer_reference, std430, buffer_reference_align=16) readonly buffer FTra
 	uint			NumLights;
 	uint			Debug;		// ETraceDebug.
 	uint			FrameLights;	// How many Lights has.
-	uint			Pad0, Pad1;
+	FTraceFrame		Frame;		// The frame's tables.
 	uint			Light[4];	// Each light's index in Lights.
 };
 
@@ -170,20 +181,40 @@ vec3 Share( FTraceLight L, vec3 P, vec3 N, bool IsBaked )
 }
 
 //
-// Whether anything that Mask lets a ray see is between Start and Far along
-// Dir, but the instances Ignore and Also.
+// What a ray to a light tests, without shadow bits to leave the Bsp out:
+// everything, but the Bsp's masked surfaces unless the light moves.
 //
-bool Blocked( vec3 Start, vec3 Dir, float Far, uint Mask, uint Ignore, uint Also )
+uint LightMask( FTraceLight L )
 {
-	// Hits are looked at one by one only if some are to be passed over.
+	return L.Moves!=0u ? MaskAll : MaskAll & ~MaskWorldMasked;
+}
+
+//
+// Whether anything that Mask lets a ray see is between Start and Far along
+// Dir, but the instances Ignore and Also, and the holes of masked surfaces.
+//
+bool Blocked( FTraceFrame Frame, vec3 Start, vec3 Dir, float Far, uint Mask, uint Ignore, uint Also )
+{
+	// Hits on masked triangles are looked at one by one; on the others too,
+	// if some instances are to be passed over.
 	bool Filter = Ignore!=NoInstance || Also!=NoInstance;
-	uint Flags = gl_RayFlagsTerminateOnFirstHitEXT | (Filter ? gl_RayFlagsNoOpaqueEXT : gl_RayFlagsOpaqueEXT);
+	uint Flags = gl_RayFlagsTerminateOnFirstHitEXT | (Filter ? gl_RayFlagsNoOpaqueEXT : gl_RayFlagsNoneEXT);
 	rayQueryEXT Query;
 	rayQueryInitializeEXT( Query, Scene, Flags, Mask, Start, 0.0, Dir, Far );
 	while( rayQueryProceedEXT(Query) )
 	{
 		uint Hit = rayQueryGetIntersectionInstanceCustomIndexEXT( Query, false );
-		if( Hit!=Ignore && Hit!=Also )
+		if( Hit==Ignore || Hit==Also )
+			continue;
+		if
+		(	HitStops
+			(
+				Frame,
+				uint( rayQueryGetIntersectionInstanceIdEXT(Query, false) ),
+				uint( rayQueryGetIntersectionGeometryIndexEXT(Query, false) ),
+				uint( rayQueryGetIntersectionPrimitiveIndexEXT(Query, false) ),
+				rayQueryGetIntersectionBarycentricsEXT( Query, false )
+			) )
 			rayQueryConfirmIntersectionEXT( Query );
 	}
 	return rayQueryGetIntersectionTypeEXT( Query, true )!=gl_RayQueryCommittedIntersectionNoneEXT;
@@ -237,6 +268,7 @@ vec3 Shadowed( vec3 LightMap )
 {
 	FTraceSurface Surf = FTraceSurface( C.TraceData );
 	FTraceLights Lights = Surf.Lights;
+	FTraceFrame Frame = Surf.Frame;
 
 	// Every index is kept to what the record has: lavapipe runs the lanes
 	// outside the triangle through the loops as well, with whatever they
@@ -283,9 +315,12 @@ vec3 Shadowed( vec3 LightMap )
 
 	// A ray to each, from just off the surface on the eye's side (further
 	// off further away, where the depth is coarser) to just short of the
-	// light. What blocks it takes the light's share.
+	// light. What blocks it takes the light's share. A masked surface is a
+	// sheet lit from both sides, as UnLight.cpp lights every surface: its
+	// rays start a little way towards the light, so that it doesn't stand
+	// in the way of a light behind it itself.
+	float Off	= 0.5 + Z * (1.0/2048.0);
 	vec3 Out	= dot( N, Surf.Origin.xyz - P )<0.0 ? -N : N;
-	vec3 Start	= P + Out * (0.5 + Z * (1.0/2048.0));
 	vec3 Taken	= vec3( 0.0 );
 	int Traced	= 0;
 	for( int k=0; k<4; k++ )
@@ -294,6 +329,10 @@ vec3 Shadowed( vec3 LightMap )
 			break;
 		FTraceLight L	= Lights.Light[Which[k] & ~Baked];
 		bool IsBaked	= (Which[k] & Baked)!=0u;
+		vec3 Start		= P + Out * Off;
+		vec3 FromP		= L.Location.xyz - P;
+		if( Surf.Masked!=0u && dot(FromP, FromP)>1.0 )
+			Start = P + FromP * (inversesqrt( dot(FromP, FromP) ) * Off);
 		vec3 ToLight	= L.Location.xyz - Start;
 		float Dist		= length( ToLight );
 		if( Dist<=2.0 )
@@ -301,9 +340,9 @@ vec3 Shadowed( vec3 LightMap )
 		vec3 Dir	= ToLight / Dist;
 		float Far	= Dist - 1.0;
 		Traced++;
-		if( IsBaked && Blocked( Start, Dir, Far, MaskWorld, NoInstance, NoInstance ) )
+		if( IsBaked && Blocked( Frame, Start, Dir, Far, MaskWorld, NoInstance, NoInstance ) )
 			Expected -= Strong[k];
-		else if( Blocked( Start, Dir, Far, IsBaked ? MaskMover|MaskMesh : MaskAll, L.Ignore, Surf.Ignore ) )
+		else if( Blocked( Frame, Start, Dir, Far, IsBaked ? MaskMover|MaskMesh : LightMask(L), L.Ignore, Surf.Ignore ) )
 			Taken += Strong[k];
 	}
 
@@ -327,6 +366,7 @@ vec3 MeshShadowed( vec3 Lit, vec4 Shares, vec3 Short )
 {
 	FTraceMesh Mesh = FTraceMesh( C.TraceData );
 	FTraceLights Lights = Mesh.Lights;
+	FTraceFrame Frame = Mesh.Frame;
 	uint NumLights = min( Mesh.NumLights, MaxActorLights );
 	uint LastLight = max( Mesh.FrameLights, 1u ) - 1u;
 	float Z;
@@ -351,7 +391,7 @@ vec3 MeshShadowed( vec3 Lit, vec4 Shares, vec3 Short )
 			continue;
 		vec3 Dir = ToLight / Dist;
 		Traced++;
-		if( Blocked( P + Dir * Off, Dir, Dist - Off - 1.0, MaskAll, L.Ignore, Mesh.Ignore ) )
+		if( Blocked( Frame, P + Dir * Off, Dir, Dist - Off - 1.0, LightMask(L), L.Ignore, Mesh.Ignore ) )
 			Taken += Share * Mesh.Color[k].rgb;
 	}
 

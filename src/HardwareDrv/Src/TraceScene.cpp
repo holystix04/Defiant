@@ -7,7 +7,10 @@
 	and placed again every frame. The meshes come every frame, as Render
 	poses and draws them, and the lights with them. Only what stops light is
 	kept: translucent, modulated and invisible surfaces, and the portals
-	between zones, let it through.
+	between zones, let it through. Masked surfaces (grates, fences, leaves)
+	stop it where their textures are opaque: each is kept with where it is
+	on its texture, and each masked texture with a bit for each texel, set
+	where it is drawn.
 
 	A device that traces builds what its API traces against from this, once
 	a frame is drawn: nothing here depends on the API.
@@ -27,14 +30,13 @@
 
 #include "HardwareDrv.h"
 
-// The flags of a Bsp surface that let light through it. Masked surfaces
-// (grates, fences) do too, until their texture's holes are tested (PLAN.md
-// M78, step 8): a grate's shadow without its holes is a solid patch of dark.
-#define BSP_SEE_THROUGH		(PF_Invisible | PF_Translucent | PF_Modulated | PF_Portal | PF_Masked)
+// The flags of a Bsp surface that let light through it. A masked one
+// (PF_Masked) lets it through its texture's holes.
+#define BSP_SEE_THROUGH		(PF_Invisible | PF_Translucent | PF_Modulated | PF_Portal)
 
 // A mesh's, which has the game's own translucent styles too (PF_Blended
 // takes PF_CloudWavy's bit, which means that only on the Bsp).
-#define MESH_SEE_THROUGH	(PF_Invisible | PF_Translucent | PF_Modulated | PF_Blended | PF_Subtractive | PF_Masked)
+#define MESH_SEE_THROUGH	(PF_Invisible | PF_Translucent | PF_Modulated | PF_Blended | PF_Subtractive)
 
 // The flags of a mesh's triangle whose color isn't its light, which has no
 // shadows taken off it: unlit, or blended with what is behind.
@@ -73,6 +75,143 @@ static UBOOL TracedEffect( BYTE Effect )
 }
 
 /*-----------------------------------------------------------------------------
+	Masked textures.
+-----------------------------------------------------------------------------*/
+
+//
+// Whether a 4x4 block of DXT1 has its texel at X, Y opaque: it isn't where
+// the block's first color isn't above its second and the texel takes the
+// fourth, which is transparent black (as Direct3D's alpha test had it).
+//
+static UBOOL Dxt1Opaque( const BYTE* Block, INT X, INT Y )
+{
+	DWORD Color0 = Block[0] | (Block[1]<<8);
+	DWORD Color1 = Block[2] | (Block[3]<<8);
+	DWORD Texels = Block[4] | (Block[5]<<8) | (Block[6]<<16) | ((DWORD)Block[7]<<24);
+	return Color0>Color1 || ((Texels >> (2*(Y*4+X))) & 3)!=3;
+}
+
+//
+// The mask of a masked texture, by its index in the scene's Masks: taken
+// the first time it is asked for, at the finest level of detail no bigger
+// than TRACE_MASK_SIZE, in the format the device draws it in. A texel is
+// opaque where the alpha test keeps it: a palette's first color is a hole,
+// and so is any color whose alpha is under a half. Returns INDEX_NONE for a
+// texture whose texels can't be had, which lets light through all of it.
+//
+INT UHardwareRenderDevice::TraceMask( UTexture* Texture )
+{
+	guard(UHardwareRenderDevice::TraceMask);
+	if( !Texture )
+		return INDEX_NONE;
+	INT* Found = Trace.MaskIndex.Find( Texture );
+	if( Found )
+		return *Found;
+	Trace.MaskIndex.Set( Texture, INDEX_NONE );
+
+	FTextureInfo Info;
+	Texture->Lock( Info, 0.0, 0, this );
+	INT Level = 0;
+	while( Level+1<Info.NumMips && (Info.Mips[Level]->USize>TRACE_MASK_SIZE || Info.Mips[Level]->VSize>TRACE_MASK_SIZE) )
+		Level++;
+	FMipmapBase* Mip = Info.NumMips>0 ? Info.Mips[Level] : NULL;
+	UBOOL Known = Info.Format==TEXF_P8 ? Info.Palette!=NULL : (Info.Format==TEXF_DXT1 || Info.Format==TEXF_RGBA8);
+	if( !Mip || !Mip->DataPtr || Mip->USize<=0 || Mip->VSize<=0 || !Known || Info.USize<=0 || Info.VSize<=0 )
+	{
+		Texture->Unlock( Info );
+		return INDEX_NONE;
+	}
+
+	INT NewMask = Trace.Masks.Num();
+	FTraceMask& M = *new(Trace.Masks)FTraceMask;
+	M.Texture	= Texture;
+	M.USize		= Mip->USize;
+	M.VSize		= Mip->VSize;
+	M.UTile		= Info.USize * (Info.UScale>0.f ? Info.UScale : 1.f);
+	M.VTile		= Info.VSize * (Info.VScale>0.f ? Info.VScale : 1.f);
+	M.Bits.AddZeroed( (M.USize*M.VSize + 31) / 32 );
+	INT Opaque = 0;
+	for( INT V=0; V<M.VSize; V++ )
+	{
+		for( INT U=0; U<M.USize; U++ )
+		{
+			UBOOL IsOpaque;
+			if( Info.Format==TEXF_P8 )
+			{
+				BYTE Color	= Mip->DataPtr[V*M.USize + U];
+				IsOpaque	= Color!=0 && Info.Palette[Color].A>127;
+			}
+			else if( Info.Format==TEXF_RGBA8 )
+				IsOpaque = Mip->DataPtr[(V*M.USize + U)*4 + 3]>127;
+			else
+				IsOpaque = Dxt1Opaque( Mip->DataPtr + ((V/4)*((M.USize+3)/4) + U/4)*8, U&3, V&3 );
+			if( IsOpaque )
+			{
+				INT Bit = V*M.USize + U;
+				M.Bits(Bit/32) |= 1u << (Bit&31);
+				Opaque++;
+			}
+		}
+	}
+	Texture->Unlock( Info );
+	Trace.MaskIndex.Set( Texture, NewMask );
+	debugf( NAME_Init, TEXT("%s: ray-traced shadows' mask of %s: %ix%i, %i%% opaque"),
+		ApiName(), Texture->GetPathName(), M.USize, M.VSize, Opaque*100/(M.USize*M.VSize) );
+	return NewMask;
+	unguard;
+}
+
+// The most corners a polygon of the Bsp or a brush has (FBspNode's are the
+// most).
+#define TRACE_POLYGON_CORNERS	((INT)FBspNode::MAX_FINAL_VERTICES)
+
+//
+// Adds a polygon of the Bsp or a mover's brush, as a fan of its corners: a
+// masked one to the masked triangles, each corner with where it is on the
+// texture (or nowhere, letting light through, if its texture's mask can't
+// be had), and any other to the rest. The texture's U and V are the
+// distances along TextureU and TextureV from Base, panned, as Render maps
+// it (UnRender.cpp, DrawFrame).
+//
+static void AddTracePolygon
+(
+	UHardwareRenderDevice* RenDev, FTraceGeometry& G, const DWORD* Corners, INT NumCorners,
+	DWORD PolyFlags, UTexture* Texture, const FVector& Base, const FVector& TextureU, const FVector& TextureV, FLOAT PanU, FLOAT PanV
+)
+{
+	INT Mask = (PolyFlags & PF_Masked) ? RenDev->TraceMask( Texture ) : INDEX_NONE;
+	if( (PolyFlags & PF_Masked) && Mask==INDEX_NONE )
+		return;
+	if( Mask==INDEX_NONE )
+	{
+		for( INT j=2; j<NumCorners; j++ )
+			G.AddTri( Corners[0], Corners[j-1], Corners[j], PolyFlags );
+		return;
+	}
+	const FTraceMask& M = RenDev->Trace.Masks(Mask);
+	FLOAT UV[TRACE_POLYGON_CORNERS][2];
+	NumCorners = Min( NumCorners, TRACE_POLYGON_CORNERS );
+	for( INT j=0; j<NumCorners; j++ )
+	{
+		FVector P = G.Verts(Corners[j]) - Base;
+		UV[j][0] = ((P | TextureU) + PanU) / M.UTile;
+		UV[j][1] = ((P | TextureV) + PanV) / M.VTile;
+	}
+	FTraceMaskedTri Tri;
+	Tri.Mask = Mask;
+	for( INT j=2; j<NumCorners; j++ )
+	{
+		const INT Fan[3] = { 0, j-1, j };
+		for( INT k=0; k<3; k++ )
+		{
+			Tri.UV[k][0] = UV[Fan[k]][0];
+			Tri.UV[k][1] = UV[Fan[k]][1];
+		}
+		G.AddMaskedTri( Corners[0], Corners[j-1], Corners[j], Tri );
+	}
+}
+
+/*-----------------------------------------------------------------------------
 	The level.
 -----------------------------------------------------------------------------*/
 
@@ -86,6 +225,8 @@ void UHardwareRenderDevice::TakeTraceLevel( ULevel* Level )
 	Trace.Serial++;
 	Trace.World.Empty();
 	Trace.Movers.Empty();
+	Trace.Masks.Empty();
+	Trace.MaskIndex.Empty();
 	Trace.Reported = 0;
 
 	// The Bsp's polygons, but those the brush tracker added for the movers,
@@ -102,7 +243,8 @@ void UHardwareRenderDevice::TakeTraceLevel( ULevel* Level )
 			continue;
 		if( Level->BrushTracker && Level->BrushTracker->SurfIsDynamic(Node.iSurf) )
 			continue;
-		DWORD PolyFlags = Model->Surfs(Node.iSurf).PolyFlags;
+		const FBspSurf& Surf = Model->Surfs(Node.iSurf);
+		DWORD PolyFlags = Surf.PolyFlags;
 		if( PolyFlags & BSP_SEE_THROUGH )
 			continue;
 		FVert* Verts = &Model->Verts(Node.iVertPool);
@@ -115,24 +257,28 @@ void UHardwareRenderDevice::TakeTraceLevel( ULevel* Level )
 				Taken = Trace.World.Verts.AddItem( Model->Points(Verts[j].pVertex) );
 			Corners[j] = Taken;
 		}
-		for( INT j=2; j<NumCorners; j++ )
-			Trace.World.AddTri( Corners[0], Corners[j-1], Corners[j], PolyFlags );
+		AddTracePolygon
+		(
+			this, Trace.World, Corners, NumCorners, PolyFlags, Surf.Texture,
+			Model->Points(Surf.pBase), Model->Vectors(Surf.vTextureU), Model->Vectors(Surf.vTextureV), Surf.PanU, Surf.PanV
+		);
 	}
 
 	// The movers.
-	INT MoverTris = 0;
+	INT MoverTris = 0, MoverMasked = 0;
 	for( INT i=0; i<Level->Actors.Num(); i++ )
 	{
 		AActor* Actor = Level->Actors(i);
 		if( Actor && !Actor->bDeleteMe && Actor->IsMovingBrush() && Actor->IsA(AMover::StaticClass()) )
 		{
 			TakeTraceMover( (AMover*)Actor );
-			MoverTris += Trace.Movers.Last().Geometry.NumTris();
+			MoverTris	+= Trace.Movers.Last().Geometry.NumTris();
+			MoverMasked	+= Trace.Movers.Last().Geometry.NumMasked();
 		}
 	}
 
-	debugf( NAME_Init, TEXT("%s: ray-traced shadows' scene for %s: %i triangles of Bsp, %i movers with %i"),
-		ApiName(), Level->GetPathName(), Trace.World.NumTris(), Trace.Movers.Num(), MoverTris );
+	debugf( NAME_Init, TEXT("%s: ray-traced shadows' scene for %s: %i triangles of Bsp and %i masked, %i movers with %i and %i masked, %i masked textures"),
+		ApiName(), Level->GetPathName(), Trace.World.NumTris(), Trace.World.NumMasked(), Trace.Movers.Num(), MoverTris, MoverMasked, Trace.Masks.Num() );
 	unguard;
 }
 
@@ -154,11 +300,15 @@ void UHardwareRenderDevice::TakeTraceMover( AMover* Mover )
 			FPoly& Poly = Mover->Brush->Polys->Element(i);
 			if( Poly.NumVertices<3 || (Poly.PolyFlags & BSP_SEE_THROUGH) )
 				continue;
-			INT First = T->Geometry.Verts.Num();
-			for( INT j=0; j<Poly.NumVertices; j++ )
-				T->Geometry.Verts.AddItem( Poly.Vertex[j] );
-			for( INT j=2; j<Poly.NumVertices; j++ )
-				T->Geometry.AddTri( First, First+j-1, First+j, Poly.PolyFlags );
+			DWORD Corners[FPoly::MAX_VERTICES];
+			INT NumCorners = Min<INT>( Poly.NumVertices, ARRAY_COUNT(Corners) );
+			for( INT j=0; j<NumCorners; j++ )
+				Corners[j] = T->Geometry.Verts.AddItem( Poly.Vertex[j] );
+			AddTracePolygon
+			(
+				this, T->Geometry, Corners, NumCorners, Poly.PolyFlags, Poly.Texture,
+				Poly.Base, Poly.TextureU, Poly.TextureV, Poly.PanU, Poly.PanV
+			);
 		}
 	}
 	unguard;
@@ -205,7 +355,7 @@ void UHardwareRenderDevice::PlaceTraceMovers()
 			T->ToWorld[r][2] = Rows[r]->Z;
 			T->ToWorld[r][3] = Moves[r];
 		}
-		T->Visible = !Mover->bHidden && T->Geometry.NumTris()>0;
+		T->Visible = !Mover->bHidden && T->Geometry.NumTris()+T->Geometry.NumMasked()>0;
 	}
 	unguard;
 }
@@ -262,8 +412,8 @@ void UHardwareRenderDevice::EndTraceFrame()
 		INT Visible = 0;
 		for( INT i=0; i<Trace.Movers.Num(); i++ )
 			Visible += Trace.Movers(i).Visible;
-		debugf( NAME_Init, TEXT("%s: ray-traced shadows' first frame of %s: %i lights, %i meshes with %i triangles, %i movers shown"),
-			ApiName(), Trace.Level->GetPathName(), Trace.Lights.Num(), Trace.Meshes.Num(), Trace.MeshGeometry.NumTris(), Visible );
+		debugf( NAME_Init, TEXT("%s: ray-traced shadows' first frame of %s: %i lights, %i meshes with %i triangles and %i masked, %i movers shown"),
+			ApiName(), Trace.Level->GetPathName(), Trace.Lights.Num(), Trace.Meshes.Num(), Trace.MeshGeometry.NumTris(), Trace.MeshGeometry.NumMasked(), Visible );
 		Trace.Reported = 1;
 	}
 	unguard;
@@ -344,6 +494,7 @@ QWORD UHardwareRenderDevice::TraceSurfaceShadows( FSceneNode* Frame, FSurfaceInf
 	FVector Origin	= Facet.MapCoords.Origin.TransformPointBy( Frame->Uncoords );
 	S.Normal		= Facet.MapCoords.ZAxis.TransformVectorBy( Frame->Uncoords ).SafeNormal();
 	S.Mover			= INDEX_NONE;
+	S.Masked		= (Surface.PolyFlags & PF_Masked)!=0;
 	for( INT i=0; i<Trace.Movers.Num() && Trace.SurfOwner; i++ )
 		if( Trace.Movers(i).Actor==Trace.SurfOwner )
 			S.Mover = i;
@@ -411,19 +562,39 @@ void UHardwareRenderDevice::TraceMesh( FSceneNode* Frame, AActor* Owner, const F
 	M.FirstVert	= G.Verts.Num();
 	M.NumVerts	= NumVerts;
 	M.FirstTri	= G.NumTris();
+	M.FirstMasked = G.NumMasked();
 	M.Instance	= Instance;
 	for( INT i=0; i<NumTris; i++ )
 	{
 		const FTraceTri& Tri = Tris[i];
 		if
-		(	!(Tri.PolyFlags & MESH_SEE_THROUGH)
-		&&	(DWORD)Tri.iVertex[0]<(DWORD)NumVerts
-		&&	(DWORD)Tri.iVertex[1]<(DWORD)NumVerts
-		&&	(DWORD)Tri.iVertex[2]<(DWORD)NumVerts )
+		(	(Tri.PolyFlags & MESH_SEE_THROUGH)
+		||	(DWORD)Tri.iVertex[0]>=(DWORD)NumVerts
+		||	(DWORD)Tri.iVertex[1]>=(DWORD)NumVerts
+		||	(DWORD)Tri.iVertex[2]>=(DWORD)NumVerts )
+			continue;
+		if( !(Tri.PolyFlags & PF_Masked) )
+		{
 			G.AddTri( Tri.iVertex[0], Tri.iVertex[1], Tri.iVertex[2], Tri.PolyFlags );
+			continue;
+		}
+
+		// A masked one, where its texture is opaque; without one that can be
+		// had, it lets light through.
+		FTraceMaskedTri Masked;
+		Masked.Mask = TraceMask( Tri.Texture );
+		if( Masked.Mask==INDEX_NONE )
+			continue;
+		for( INT k=0; k<3; k++ )
+		{
+			Masked.UV[k][0] = Tri.U[k];
+			Masked.UV[k][1] = Tri.V[k];
+		}
+		G.AddMaskedTri( Tri.iVertex[0], Tri.iVertex[1], Tri.iVertex[2], Masked );
 	}
-	M.NumTris = G.NumTris() - M.FirstTri;
-	if( M.NumTris==0 )
+	M.NumTris	= G.NumTris() - M.FirstTri;
+	M.NumMasked	= G.NumMasked() - M.FirstMasked;
+	if( M.NumTris==0 && M.NumMasked==0 )
 		return;
 	G.Verts.Add( NumVerts );
 	appMemcpy( &G.Verts(M.FirstVert), Verts, NumVerts * sizeof(FVector) );
@@ -597,6 +768,8 @@ void UHardwareRenderDevice::TraceLevelGone( ULevel* Level )
 		Trace.Serial++;
 		Trace.World.Empty();
 		Trace.Movers.Empty();
+		Trace.Masks.Empty();
+		Trace.MaskIndex.Empty();
 		StartTraceFrame();
 		if( RayTracing )
 			ReleaseTraceLevel();
