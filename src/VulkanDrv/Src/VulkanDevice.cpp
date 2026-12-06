@@ -412,9 +412,12 @@ UBOOL UVulkanRenderDevice::CreateDevice()
 		return 0;
 	}
 
-	// Commands and their synchronization.
+	// Commands and their synchronization. The frame's buffers are reset with
+	// the pool, once the frame is done; ReadFrame resets its own on its own,
+	// which the pool must allow.
 	VkCommandPoolCreateInfo PoolInfo = { VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO };
-	PoolInfo.queueFamilyIndex = QueueFamily;
+	PoolInfo.flags				= VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+	PoolInfo.queueFamilyIndex	= QueueFamily;
 	if( !Check( vkCreateCommandPool(Device, &PoolInfo, NULL, &CommandPool), TEXT("vkCreateCommandPool") ) )
 		return 0;
 	VkCommandBuffer Buffers[3];
