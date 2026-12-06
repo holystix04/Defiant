@@ -1,15 +1,21 @@
 #version 460
+#extension GL_GOOGLE_include_directive : require
 #extension GL_EXT_ray_query : require
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_buffer_reference_uvec2 : require
 //
 // TraceDebug.frag: RTDEBUG BVH (PLAN.md M78). Each pixel's ray from the eye
 // goes through the acceleration structures, and what it hits is drawn over
 // the frame: the level's Bsp blue-grey, movers orange, meshes green. Each
 // triangle is a shade lighter or darker than its neighbours, and its back
 // darker still, so the triangles and the way they face can be told apart.
-// Where the ray hits nothing, the frame shows.
+// Where the ray hits nothing, the frame shows. Masked triangles show only
+// where their textures are opaque, as the shadow rays find them.
 //
 // Drawn over the frame with Present.vert's triangle, which covers it.
 //
+
+#include "TraceMask.glsl"
 
 layout(set=0, binding=0) uniform accelerationStructureEXT Scene;
 
@@ -24,6 +30,8 @@ layout(push_constant) uniform TraceDebugConstants
 	vec4	ZAxis;
 	vec2	Center;
 	float	InvProjZ;
+	float	Pad;
+	FTraceFrame	Frame;	// The frame's tables.
 } C;
 
 layout(location=0) out vec4 OutColor;
@@ -58,9 +66,20 @@ void main()
 	vec3 Dir = normalize( P.x * C.XAxis.xyz + P.y * C.YAxis.xyz + C.ZAxis.xyz );
 
 	rayQueryEXT Query;
-	rayQueryInitializeEXT( Query, Scene, gl_RayFlagsOpaqueEXT, 0xff, C.Origin.xyz, NearClip, Dir, 1.0e6 );
+	rayQueryInitializeEXT( Query, Scene, gl_RayFlagsNoneEXT, 0xff, C.Origin.xyz, NearClip, Dir, 1.0e6 );
 	while( rayQueryProceedEXT(Query) )
-		;
+	{
+		if
+		(	HitStops
+			(
+				C.Frame,
+				uint( rayQueryGetIntersectionInstanceIdEXT(Query, false) ),
+				uint( rayQueryGetIntersectionGeometryIndexEXT(Query, false) ),
+				uint( rayQueryGetIntersectionPrimitiveIndexEXT(Query, false) ),
+				rayQueryGetIntersectionBarycentricsEXT( Query, false )
+			) )
+			rayQueryConfirmIntersectionEXT( Query );
+	}
 
 	// What was hit is asked only where something was: a discarded pixel
 	// goes on as a helper (glslang's discard demotes it), and lavapipe reads

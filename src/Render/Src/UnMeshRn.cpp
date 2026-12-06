@@ -280,6 +280,21 @@ static void TraceMesh( FSceneNode* Frame, AActor* Owner, FTransTexture* Samples,
 	unguard;
 }
 
+//
+// The texture a mesh draws with its Index-th skin, as the frame's time has
+// it, for such a device to find the holes of a masked triangle: NULL for
+// none.
+//
+static UTexture* TraceSkin( FSceneNode* Frame, AActor* Owner, UMesh* Mesh, INT Index )
+{
+	if( Index<0 || Index>=Mesh->Textures.Num() )
+		return NULL;
+	UTexture* Texture = Mesh->GetTexture( Index, Owner );
+	if( Index<8 && Owner->MultiSkins[Index] && Owner->MultiSkins[Index]!=Texture )
+		Texture = Owner->MultiSkins[Index];
+	return Texture ? Texture->Get( Frame->Viewport->CurrentTime ) : NULL;
+}
+
 /*------------------------------------------------------------------------------
 	Normal meshes.
 ------------------------------------------------------------------------------*/
@@ -505,6 +520,19 @@ void URender::DrawMesh
 			Tris[i].iVertex[1] = Tri.iVertex[1];
 			Tris[i].iVertex[2] = Tri.iVertex[2];
 			Tris[i].PolyFlags  = ExtraFlags | Tri.PolyFlags;
+			Tris[i].Texture    = NULL;
+
+			// A masked one's texture, which it is drawn with unless it is
+			// mapped from its surroundings.
+			if( (Tris[i].PolyFlags & (PF_Masked|PF_Environment))==PF_Masked )
+			{
+				Tris[i].Texture = TraceSkin( Frame, Owner, Mesh, Tri.TextureIndex );
+				for( INT v=0; v<3; v++ )
+				{
+					Tris[i].U[v] = Tri.Tex[v].U / 256.f;
+					Tris[i].V[v] = Tri.Tex[v].V / 256.f;
+				}
+			}
 		}
 		TraceMesh( Frame, Owner, Samples, Mesh->FrameVerts, Tris, Mesh->Tris.Num() );
 	}

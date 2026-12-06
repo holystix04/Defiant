@@ -110,12 +110,16 @@ struct FTraceActor
 };
 
 //
-// A mesh's triangle, by its vertices, with the flags it is drawn with.
+// A mesh's triangle, by its vertices, with the flags it is drawn with. A
+// masked one has the texture whose holes let light through it, and where
+// its corners are on that texture, as fractions of it (1 is once across).
 //
 struct FTraceTri
 {
-	INT		iVertex[3];
-	DWORD	PolyFlags;
+	INT			iVertex[3];
+	DWORD		PolyFlags;
+	UTexture*	Texture;	// With PF_Masked, its texture; NULL lets light through all of it.
+	FLOAT		U[3], V[3];
 };
 
 //
