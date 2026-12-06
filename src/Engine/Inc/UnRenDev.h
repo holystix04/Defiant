@@ -39,6 +39,46 @@ enum EZBufferTest
 	ZTEST_GreaterEqual = 4,
 };
 
+/*------------------------------------------------------------------------------------
+	The scene, for a device that traces shadows (PLAN.md M78).
+------------------------------------------------------------------------------------*/
+
+// How a light changes, as UnLight.cpp's FLightManager::AddLight sorts it.
+// The light maps already hold the shadows the Bsp casts in the light of a
+// light that stays where it is (static or dynamic), but not those of one
+// that moves.
+enum ETraceLightKind
+{
+	TRACELIGHT_Static	= 0,	// Neither moves nor changes.
+	TRACELIGHT_Dynamic	= 1,	// Changes, but stays where it is.
+	TRACELIGHT_Moving	= 2,	// Moves.
+};
+
+//
+// A light as it is in the frame, in world space.
+//
+struct FTraceLight
+{
+	AActor*	Actor;
+	FVector	Location;
+	FVector	Direction;	// Where it points, for the effects that have a direction.
+	FPlane	Color;		// Its color and brightness at the moment, as UnLight.cpp lights with them.
+	FLOAT	Radius;		// WorldLightRadius.
+	BYTE	Kind;		// ETraceLightKind.
+	BYTE	Effect;		// ELightEffect.
+	BYTE	Cone;		// LightCone.
+	UBOOL	SpecialLit;	// It lights only special-lit surfaces and actors.
+};
+
+//
+// A mesh's triangle, by its vertices, with the flags it is drawn with.
+//
+struct FTraceTri
+{
+	INT		iVertex[3];
+	DWORD	PolyFlags;
+};
+
 //
 // A low-level 3D rendering device.
 //
@@ -101,6 +141,21 @@ class ENGINE_API URenderDevice : public USubsystem
 	virtual void DrawStats( FSceneNode* Frame ) {}
 	virtual void SetSceneNode( FSceneNode* Frame ) {}
 	virtual void PrecacheTexture( FTextureInfo& Info, DWORD PolyFlags ) {}
+
+	// Ray-traced shadows (PLAN.md M78). A device that traces them says so,
+	// and Render then gives it the scene, in world space; to any other device
+	// these are never called. They add no variables, so the class's layout,
+	// which script shares, stays as it was.
+	//
+	// TraceScene comes before each master frame is drawn, with the level's
+	// lights as they are in it. TraceMesh comes with each mesh drawn in the
+	// level, once Render has posed it: its vertices and the triangles they
+	// make. TraceLevelGone comes as a level is destroyed (ULevel::Destroy),
+	// to every device, whether it traces or not.
+	virtual UBOOL TracesShadows() { return 0; }
+	virtual void TraceScene( FSceneNode* Frame, const FTraceLight* Lights, INT NumLights ) {}
+	virtual void TraceMesh( FSceneNode* Frame, AActor* Owner, const FVector* Verts, INT NumVerts, const FTraceTri* Tris, INT NumTris ) {}
+	virtual void TraceLevelGone( ULevel* Level ) {}
 };
 
 #endif

@@ -241,6 +241,35 @@ void DrawWireBox( FSceneNode* Frame, FVector Min, FVector Max, FPlane Color )
 }
 
 /*------------------------------------------------------------------------------
+	Ray-traced shadows' meshes.
+------------------------------------------------------------------------------*/
+
+//
+// Whether a device traces shadows (PLAN.md M78) against the mesh being
+// drawn: one that is part of the level's scene.
+//
+static inline UBOOL TracingMesh( FSceneNode* Frame )
+{
+	return Frame->Viewport->RenDev->TracesShadows() && !URender::DrawingLoneActor;
+}
+
+//
+// Gives such a device a mesh as Render has posed it: its vertices, back in
+// world space from the frame's, and its triangles.
+//
+static void TraceMesh( FSceneNode* Frame, AActor* Owner, FTransTexture* Samples, INT NumSamples, const FTraceTri* Tris, INT NumTris )
+{
+	guard(TraceMesh);
+	FMemMark Mark(GMem);
+	FVector* Verts = New<FVector>( GMem, NumSamples );
+	for( INT i=0; i<NumSamples; i++ )
+		Verts[i] = Samples[i].Point.TransformPointBy( Frame->Uncoords );
+	Frame->Viewport->RenDev->TraceMesh( Frame, Owner, Verts, NumSamples, Tris, NumTris );
+	Mark.Pop();
+	unguard;
+}
+
+/*------------------------------------------------------------------------------
 	Normal meshes.
 ------------------------------------------------------------------------------*/
 
@@ -452,6 +481,21 @@ void URender::DrawMesh
 		Mark.Pop();
 		STAT(unclock(GStat.MeshTime));
 		return;
+	}
+
+	// A device that traces shadows takes every triangle, seen or not.
+	if( TracingMesh( Frame ) )
+	{
+		FTraceTri* Tris = New<FTraceTri>( GMem, Mesh->Tris.Num() );
+		for( INT i=0; i<Mesh->Tris.Num(); i++ )
+		{
+			FMeshTri& Tri     = Mesh->Tris(i);
+			Tris[i].iVertex[0] = Tri.iVertex[0];
+			Tris[i].iVertex[1] = Tri.iVertex[1];
+			Tris[i].iVertex[2] = Tri.iVertex[2];
+			Tris[i].PolyFlags  = ExtraFlags | Tri.PolyFlags;
+		}
+		TraceMesh( Frame, Owner, Samples, Mesh->FrameVerts, Tris, Mesh->Tris.Num() );
 	}
 
 	// Find the visible triangles.
