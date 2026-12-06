@@ -268,17 +268,44 @@ struct FTraceMesh
 };
 
 //
+// Where the frame's first master view looks from, for a pass that traces
+// from the eye (RTDEBUG BVH): a pixel's centre on the frame, at (PX, PY) as
+// a shader has it, looks along
+//
+//	XAxis * (PX-CenterX)/ProjZ + YAxis * (PY-CenterY)/ProjZ + ZAxis
+//
+// from Origin, as URender projects a point (UnRender.cpp, Project).
+//
+struct FTraceView
+{
+	FVector	Origin;
+	FVector	XAxis, YAxis, ZAxis;	// The view's right, down and ahead, in world space.
+	FLOAT	CenterX, CenterY;
+	FLOAT	ProjZ;
+	INT		X, Y, XL, YL;			// Where on the frame it is drawn, in pixels.
+};
+
+// What RTDEBUG shows in place of the frame, or over it.
+enum ETraceDebug
+{
+	TRACEDEBUG_Off,
+	TRACEDEBUG_BVH,		// What the eye's rays hit in the acceleration structures.
+};
+
+//
 // What shadows are traced against: the level's Bsp and movers, taken when
 // the level is first drawn, and the meshes and lights of the frame.
 //
 struct FTraceScene
 {
 	ULevel*				Level;		// Whose the Bsp and the movers are; NULL for none.
+	INT					Serial;		// Counts the levels taken and let go, so a device knows its own copy is stale.
 	FTraceGeometry		World;		// The Bsp in world space, without the movers.
 	TArray<FTraceMover>	Movers;
 
 	// The frame's.
-	UBOOL				FrameTaken;	// The lights and the movers' places are this frame's.
+	UBOOL				FrameTaken;	// The lights, the view and the movers' places are this frame's.
+	FTraceView			View;
 	FTraceGeometry		MeshGeometry;
 	TArray<FTraceMesh>	Meshes;
 	TArray<FTraceLight>	Lights;
@@ -357,6 +384,7 @@ public:
 
 	// What shadows are traced against, while RayTracing.
 	FTraceScene		Trace;
+	BYTE			TraceDebug;			// ETraceDebug, from the RTDEBUG command.
 
 	// Constructors.
 	void StaticConstructor();
@@ -412,6 +440,17 @@ public:
 	void PlaceTraceMovers();
 	void StartTraceFrame();
 	void EndTraceFrame();
+
+	// UHardwareRenderDevice interface: what a device that traces shadows
+	// does with its API. Only a device that sets RayTracing is asked.
+
+	// The frame's scene is complete, its drawing done but for this: builds
+	// what the API traces against, from Trace, and draws what TraceDebug
+	// asks for over the frame.
+	virtual void TraceFrame() {}
+
+	// What was built from the level is no longer needed: the level is gone.
+	virtual void ReleaseTraceLevel() {}
 
 	// UHardwareRenderDevice interface: what each device does with its API.
 
