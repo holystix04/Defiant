@@ -218,6 +218,7 @@ class UVulkanRenderDevice : public UHardwareRenderDevice
 	void TraceFrame();
 	void ReleaseTraceLevel();
 	QWORD TraceSurfaceData( const FTraceSurface& Surface );
+	QWORD TraceActorData( const FTraceActorShadows& Actor );
 
 	// Ray tracing (VulkanTrace.cpp).
 	UBOOL CreateTraceSetLayout();

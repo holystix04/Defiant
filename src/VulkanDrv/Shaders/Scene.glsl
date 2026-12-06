@@ -9,6 +9,7 @@ const uint SCENE_Specular			= 8u;	// The specular color is added.
 const uint SCENE_AlphaTest			= 16u;	// Alpha must be over a half to draw.
 const uint SCENE_Fog				= 32u;	// Table fog.
 const uint SCENE_Shadows			= 64u;	// Traced shadows come off the light map (SceneTrace.frag only).
+const uint SCENE_MeshShadows		= 128u;	// Traced shadows come off a mesh's diffuse color (SceneTrace.frag only).
 
 layout(push_constant) uniform SceneConstants
 {
@@ -18,5 +19,5 @@ layout(push_constant) uniform SceneConstants
 	float	FogScale;		// 1 / (end - start).
 	uint	Flags;
 	uint	Pad;
-	uvec2	TraceData;		// With SCENE_Shadows, the address of the light map's record (SceneTrace.frag).
+	uvec2	TraceData;		// With SCENE_Shadows or SCENE_MeshShadows, the address of the light map's or the mesh's record (SceneTrace.frag).
 } C;

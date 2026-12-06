@@ -530,6 +530,10 @@ void URender::DrawLodMesh
 		ExtraFlags |= GLightManager->SetupForActor( Frame, LightSink, LeafLights, Volumetrics );
 		STAT(unclock(GStat.MeshLightSetupTime));
 
+		// A device that traces shadows takes them off the mesh, by its lights.
+		if( TracingMesh( Frame ) )
+			GLightManager->TraceActor( Owner );
+
 		// Light the vertices.
 		STAT(clock(GStat.MeshLightTime));
 		for( i=0; i<VertexSubset; i++ )
