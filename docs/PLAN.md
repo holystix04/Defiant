@@ -474,7 +474,7 @@ The new settings live in the ini (§5); the player's `README.txt` lists them.
 - **The settings UI:** expand the launcher, or write our own native settings overlay (M34).
 - **Render.dll's pipeline:** GPU-side visibility, batching, dynamic lighting (M4).
 - **SIMD** where profiling shows a need (M14).
-- **Opt-in visual upgrades** (M2). The first is ray-traced shadows (M78, below), then ambient occlusion and soft shadows on top of them (M79, below), then bounce light into their shadows (M80, below), and the animated light effects shadowed too (M81, below); each later one is a decision of its own.
+- **Opt-in visual upgrades** (M2). The first is ray-traced shadows (M78, below), then ambient occlusion and soft shadows on top of them (M79, below), then bounce light into their shadows (M80, below), and the animated light effects shadowed too (M81, below). Unclamped light maps (M82, below) are one too, though they need no ray tracing; each later one is a decision of its own.
 - **Packaging beyond the archives** (M5, M72): installers, Flatpak or AppImage, signing.
 - **More platforms** (macOS, aarch64) (M3).
 
@@ -542,7 +542,7 @@ With `RayTracedShadows` on, the first two cast shadows, and meshes are shadowed 
   - Every PR from step 5 on is played there before it merges, with the setting on and off.
   - The frame rate is measured there, and the 60 fps target for the RTX 2060 class is scaled from it.
 
-**Known limit.** Light maps reach the device as 7-bit values clamped at 127. Where bright lights overlap, the baked sum is already clamped, and only what is blocked beyond the clamped part comes off (above), so a shadow there is weaker than an unclamped sum would give. Unclamped light maps for ray tracing would fix it, if the `shots-rt` review shows weak shadows in bright areas.
+**Known limit.** Light maps reach the device as 7-bit values clamped at 127. Where bright lights overlap, the baked sum is already clamped, and only what is blocked beyond the clamped part comes off (above). With the clamped picture that is what an unclamped sum would give as well, but for the zone's ambient light, which the shader doesn't count; with light past the ceiling (M82), the sum goes on to 255 and the shadow comes off it.
 
 **PRs, in order:**
 1. The harness runs Vulkan on lavapipe, or stops.
@@ -554,7 +554,7 @@ With `RayTracedShadows` on, the first two cast shadows, and meshes are shadowed 
 7. Shadows on meshes, per pixel, with Render's `LineCheck` and blob-shadow changes.
 8. Masked surfaces alpha-tested.
 
-**Later, each its own decision:** unclamped light maps, DXR in D3D12Drv, and light maps replaced by ray-traced direct light. Ambient occlusion and soft shadows came next (M79, below).
+**Later, each its own decision:** DXR in D3D12Drv, and light maps replaced by ray-traced direct light. Ambient occlusion and soft shadows came next (M79, below).
 
 ### Ambient occlusion and soft shadows (M79)
 
@@ -610,6 +610,28 @@ M78 shadowed the lights whose shape stays, and left the animated effects unshado
 - Meshes are lit without shapes, by `FLightManager::Light`, so their shadows (M78) already counted every effect. Bounce light (M80) uses only the lights that don't change, so animated ones never were in it.
 
 **Tests.** On lavapipe's 413 cameras nothing changes, so `shots-rt` and `shots-rt-full` stay as they were and their gates pass. A baked light is traced only against meshes and movers. The levels' animated lights are small, and as the levels start no character or mover stands in one. A character parked in one of Ops' FastWave lights (a local test, not in the harness) shows the shadow, pulsing with the wave. The harness's level time is fixed, so a camera that does see one stays repeatable. The gates with the settings off don't change.
+
+### Light past the original's ceiling (M82)
+
+`UnLight.cpp` stops light at a ceiling: each light's palette entries, and the sum `Merge` adds them up to, stop at 127 a channel, which the device draws as full (the texture's own color), and a mesh's color stops at 1. Where lights are bright or overlap, a pool of light flattens out into one tone, and a colored light whose strongest channel stops first drifts towards white (TrainingRoom's blue ceiling strips go cyan). `UnclampedLightMaps` lifts the ceiling to twice the original's.
+
+**The setting.** `UnclampedLightMaps` (False by default) is `UHardwareRenderDevice`'s, so both devices' sections have it, and the launcher adds it to the ini (M75). It needs no ray tracing. Render asks the device with an optional `URenderDevice::UnclampedLighting()` hook, as it asks `TracesShadows()`, and when the answer changes, flushes the cache so that every light map is built again.
+
+**What Render builds.**
+- A light's palette entries stop at 255 rather than 127; a distance fog's, which scales the light map, stays as it was.
+- `Merge` adds the channels unsigned, held to 255 rather than to 127 signed (MMX's `paddsb`); the pairs of palette entries it takes stay. `MergeDistanceFog` scales the bytes past 127 as the bytes they are, where the signed words would have taken them as negative.
+- `FLightManager::Light` lets a mesh's color go to 2.
+
+**What the device draws.**
+- Light and fog maps go up as they are, with half their light, rather than doubled, and the shader doubles them: up to 127 that is what the original drew.
+- A mesh's color stops at full in the vertex's diffuse color, as before, and what is past it, up to full again, goes in a new 8-bit color of the vertex (`Over`), so the light up to full is drawn exactly as it was. The styles that blend (`PF_Blended`, `PF_Modulated`) stop at full.
+- Where light is past full, the color goes on towards white, more slowly the nearer it gets, rather than stopping: from what the original would have drawn, `Base`, and what is lit past it, `Full`, the pixel is `Base + (1 - Base)(1 - e^(-(Full - Base)/(1 - Base)))`, which is `Base` where nothing is past full and has the slope of `Full` there, so no edge shows where the ceiling was. The frame is still 8 bits, and nothing else is tone-mapped: the rest of the picture is the original's.
+- A light map drawn in a pass of its own, blended into the frame (without `UseMultitexture`, or under a macrotexture), stops at full, as the frame does.
+- With ray tracing (M78), a light's share in the shader stops at 255 too, and bounce light (M80) reaches up to 2; the shadows come off the sum the light map has, not the clamped one.
+
+**What it changes.** Measured against our own build with it off, on lavapipe's 413 cameras: 124 cameras change in more than 0.1% of their pixels, 51 in more than 1% and 10 in more than 5%; on average 0.5% of a frame. The most changed is M07_WorfL3's teleporter, about 23% of the frame, where colored lights overlap. Nothing gets darker by more than rounding (2 levels). The levels were lit for the ceiling, and most of their lights stay under it.
+
+**Tests.** `tools/screenshot_test --unclamped` runs every camera with it on, against `harness/shots-unclamped/`, recorded by our build on lavapipe and reviewed by eye; `tools/check --smoke --unclamped` adds it. The gates with it off must pass unchanged, and do: the light up to the ceiling is built and drawn as before.
 
 ## 13. Decision log
 
@@ -698,3 +720,4 @@ Decided in the planning session on 2026-11-28. The numbers follow that session's
 | M79 | (2026-12-06) The second opt-in visual upgrade: ambient occlusion (`RayTracedAO`) and soft shadows (`RayTracedSoftShadows`), both False by default and both needing `RayTracedShadows`, in VulkanDrv's ray tracing. Soft shadows make each light a sphere of 24 units, cut off where the Bsp is nearer, with 4 rays a light a pixel; ambient occlusion traces 8 cosine-spread rays up to 96 units, past everything but a mesh's own triangles, and scales the light by `1 - occlusion`. No denoiser and no past frames: a fixed per-pixel pattern, shared across each 2×2 block. `tools/screenshot_test --rt-full` checks them against `harness/shots-rt-full/`, reviewed by eye |
 | M80 | (2026-12-06) The third opt-in visual upgrade: bounce light (`RayTracedBounce`, a strength, 0 for off, needing `RayTracedShadows`, and 2 by default, so that it comes with them). Once a level, each zone's average reflected light is worked out on the CPU from its Bsp surfaces, the lights that don't move (with the Bsp's shadows), its ambient light and its textures' average colors. The shader gives back the least of the strength times that and what the shadows took from a pixel of the original's light, before ambient occlusion. `tools/screenshot_test --rt-full` runs it at 2 with M79's settings, and `--rt` turns it off |
 | M81 | (2026-12-07) The ray-traced shadows (M78) take off the animated light effects' share too: the shader has `UnLight.cpp`'s Searchlight, Rotor, SlowWave, FastWave, Shock, Disco and Interference, at a phase Render gives each light from the level's time, and WateryShimmer at its average, as TorchWaver and FireWaver were. No test camera changes, so no reference is recorded again |
+| M82 | (2026-12-07) An opt-in visual upgrade without ray tracing: `UnclampedLightMaps` (False by default) lifts `UnLight.cpp`'s ceiling to twice the original's. Palettes and `Merge`'s sums stop at 255 rather than 127, meshes' colors at 2 rather than 1; the device uploads light maps at half and doubles them in the shader, carries a mesh's light past full in a new vertex color, and rolls what is past full smoothly towards white from what the original drew, so light under the ceiling looks as it did. A light map in a pass of its own still stops at full. `tools/screenshot_test --unclamped` checks it against `harness/shots-unclamped/`, reviewed by eye |

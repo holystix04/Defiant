@@ -2838,6 +2838,14 @@ void URender::DrawWorld( FSceneNode* Frame )
 	FMemMark VectorMark(VectorMem);
 	GFrameStamp++;
 
+	// Light built for the other ceiling (PLAN.md M82), when the device's
+	// setting changes, is built again.
+	static INT LastUnclamped = -1;
+	INT Unclamped = Frame->Viewport->RenDev->UnclampedLighting() ? 1 : 0;
+	if( LastUnclamped!=-1 && LastUnclamped!=Unclamped )
+		GCache.Flush();
+	LastUnclamped = Unclamped;
+
 	// No cheating with the view.
 	if( !Frame->Viewport->Actor->bAdmin && Frame->Viewport->Actor->Level->bNoCheating && !GIsEditor )
 	{

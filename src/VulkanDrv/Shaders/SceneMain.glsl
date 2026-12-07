@@ -14,21 +14,54 @@ layout(location=3) in float FogCoord;
 layout(location=4) in vec4 TraceShares;
 layout(location=5) in vec4 TraceShort;
 #endif
+layout(location=6) in vec4 Over;
 
 layout(location=0) out vec4 OutColor;
 
+//
+// Light past full (PLAN.md M82): Base is the pixel as the original's
+// ceiling would have it, and Full as lit past it. Where nothing is past
+// full the two are the same, and so is the result; past it, the color goes
+// on towards white, more slowly the nearer it is, rather than stopping.
+//
+vec3 RollOff( vec3 Base, vec3 Full )
+{
+	vec3 Room = max( 1.0 - Base, vec3(1.0/1024.0) );
+	return Base + Room * (1.0 - exp( -max(Full - Base, vec3(0.0)) / Room ));
+}
+
+//
+// How much of Light stops at full.
+//
+vec3 UpToFull( vec3 Light )
+{
+	return min( Light, vec3(1.0) ) / max( Light, vec3(1.0/1024.0) );
+}
+
 void main()
 {
+	// Light past full, with the original's ceiling lifted (PLAN.md M82):
+	// a mesh's in the vertex's Over, and a light map's at half in its
+	// texture, doubled here.
+	bool PastFull = (C.Flags & (SCENE_HalfLight1|SCENE_Overbright))!=0u && (C.Flags & SCENE_BlendDiffuseAlpha)==0u;
+	vec3 Light1 = vec3( 1.0 );
+
 	// Stage 0: the texture times the diffuse color (MODULATE), or blended
 	// over it by the diffuse alpha (BLENDDIFFUSEALPHA), or no texture.
 	vec4 Lit = Diffuse;
+	if( PastFull && (C.Flags & SCENE_Overbright)!=0u )
+		Lit.rgb += Over.rgb;
 	vec4 Color = Lit;
 	if( (C.Flags & SCENE_Texture0)!=0u )
 	{
 		vec4 Texel = texture( Texture0, TexCoord.xy );
+		if( (C.Flags & SCENE_HalfLight0)!=0u )
+			Texel.rgb *= 2.0;
 		vec4 Texel1 = vec4( 1.0 );
 		if( (C.Flags & SCENE_Texture1)!=0u )
 			Texel1 = texture( Texture1, TexCoord.zw );
+		if( (C.Flags & SCENE_HalfLight1)!=0u )
+			Texel1.rgb *= 2.0;
 
 #ifdef TRACE_SHADOWS
 		// The light map, stage 1's texture or else stage 0's, or a mesh's
@@ -60,7 +93,11 @@ void main()
 		// Stage 1: times the second texture; the alpha stays.
 		if( (C.Flags & SCENE_Texture1)!=0u )
 			Color.rgb *= Texel1.rgb;
+		if( (C.Flags & SCENE_HalfLight1)!=0u )
+			Light1 = Texel1.rgb;
 	}
+	if( PastFull )
+		Color.rgb = RollOff( Color.rgb * UpToFull(Lit.rgb) * UpToFull(Light1), Color.rgb );
 
 	// The specular color, added.
 	if( (C.Flags & SCENE_Specular)!=0u )

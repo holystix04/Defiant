@@ -60,6 +60,7 @@ void UHardwareRenderDevice::StaticConstructor()
 	new(GetClass(),TEXT("RayTracedAO"),		RF_Public)UBoolProperty( CPP_PROPERTY(RayTracedAO     ), TEXT("Options"), CPF_Config );
 	new(GetClass(),TEXT("RayTracedSoftShadows"),RF_Public)UBoolProperty( CPP_PROPERTY(RayTracedSoftShadows), TEXT("Options"), CPF_Config );
 	new(GetClass(),TEXT("RayTracedBounce"),	RF_Public)UFloatProperty( CPP_PROPERTY(RayTracedBounce), TEXT("Options"), CPF_Config );
+	new(GetClass(),TEXT("UnclampedLightMaps"),RF_Public)UBoolProperty( CPP_PROPERTY(UnclampedLightMaps), TEXT("Options"), CPF_Config );
 
 	// Until the ini says otherwise, the Direct3D device's settings in the
 	// retail DS9.ini. Its flips waited for the display's refresh; VSync is
@@ -84,6 +85,9 @@ void UHardwareRenderDevice::StaticConstructor()
 	// Bounce light comes with the ray-traced shadows unless set to 0, so
 	// that their shadows aren't black (PLAN.md M80).
 	RayTracedBounce		= 2.f;
+
+	// Light stops where the original's did (PLAN.md M82).
+	UnclampedLightMaps	= 0;
 
 	VolumetricLighting	= 1;
 	ShinySurfaces		= 1;
@@ -124,6 +128,9 @@ UBOOL UHardwareRenderDevice::Init( UViewport* InViewport, INT NewX, INT NewY, IN
 		StopDevice();
 		return 0;
 	}
+
+	if( UnclampedLightMaps )
+		debugf( NAME_Init, TEXT("%s: light past the original's ceiling on"), ApiName() );
 
 	// A white texel, for a stage without a texture.
 	INT Pitch;
@@ -492,6 +499,15 @@ void UHardwareRenderDevice::CommitState( UBOOL Lines )
 	}
 	S.Constants.ScreenScale[0]	= 2.f / FrameX;
 	S.Constants.ScreenScale[1]	= 2.f / FrameY;
+
+	// Light past full (PLAN.md M82): light and fog maps with half their
+	// light, and meshes' colors with what is past full in Over.
+	if( (Flags & SCENE_Texture0) && S.Textures[0]->HalfLight )
+		Flags |= SCENE_HalfLight0;
+	if( (Flags & SCENE_Texture1) && S.Textures[1]->HalfLight )
+		Flags |= SCENE_HalfLight1;
+	if( OverbrightDraw && !Lines )
+		Flags |= SCENE_Overbright;
 
 	// A light map's or a mesh's traced shadows (PLAN.md M78), with a shader
 	// that traces.
@@ -882,6 +898,11 @@ void UHardwareRenderDevice::DrawGouraudPolygon( FSceneNode* Frame, FTextureInfo&
 	// The shadows traced on a mesh (PLAN.md M78), if Render gave its lights.
 	ShadowData = RayTracing ? TraceActorShadows( PolyFlags ) : 0;
 	ShadowKind = SCENE_MeshShadows;
+
+	// With light past the original's ceiling (PLAN.md M82), Render lights a
+	// mesh up to 2: the diffuse color stops at full, as before, and what is
+	// past it goes in Over, for the lit styles that multiply the texture.
+	OverbrightDraw = UnclampedLightMaps && !(PolyFlags & (PF_Blended|PF_Modulated));
 	FHardwareVertex* V = AddFan( NumPts );
 	for( INT i=0; i<NumPts; i++, V++ )
 	{
@@ -896,17 +917,42 @@ void UHardwareRenderDevice::DrawGouraudPolygon( FSceneNode* Frame, FTextureInfo&
 		V->V0	= P->V * Stages[0].VScale;
 		if( PolyFlags & PF_Blended )
 		{
+			// Lit past full (PLAN.md M82), it stops at full, as the
+			// original had it.
+			FVector Light = P->Light;
+			if( UnclampedLightMaps )
+				Light = FVector( Min(Light.X, 1.f), Min(Light.Y, 1.f), Min(Light.Z, 1.f) );
 			V->Diffuse = D3DColor
 			(
-				appRound(P->Light.X * Stages[0].MaxColor.X * BlendRatio * 255.f),
-				appRound(P->Light.Y * Stages[0].MaxColor.Y * BlendRatio * 255.f),
-				appRound(P->Light.Z * Stages[0].MaxColor.Z * BlendRatio * 255.f),
+				appRound(Light.X * Stages[0].MaxColor.X * BlendRatio * 255.f),
+				appRound(Light.Y * Stages[0].MaxColor.Y * BlendRatio * 255.f),
+				appRound(Light.Z * Stages[0].MaxColor.Z * BlendRatio * 255.f),
 				(INT)(BlendRatio * 255.f)
 			);
 		}
 		else if( PolyFlags & PF_Modulated )
 		{
 			V->Diffuse = D3DColor( 240, 240, 240, 255 );
+		}
+		else if( OverbrightDraw )
+		{
+			FVector Light( P->Light.X * Stages[0].MaxColor.X, P->Light.Y * Stages[0].MaxColor.Y, P->Light.Z * Stages[0].MaxColor.Z );
+			if( DoFog )
+				V->Specular	= D3DColor( appRound(P->Fog.X*255.f), appRound(P->Fog.Y*255.f), appRound(P->Fog.Z*255.f), 255 );
+			V->Diffuse = D3DColor
+			(
+				appRound(Min(Light.X, 1.f) * 255.f),
+				appRound(Min(Light.Y, 1.f) * 255.f),
+				appRound(Min(Light.Z, 1.f) * 255.f),
+				DoFog ? 120 : 255
+			);
+			V->Over = D3DColor
+			(
+				appRound(Clamp(Light.X - 1.f, 0.f, 1.f) * 255.f),
+				appRound(Clamp(Light.Y - 1.f, 0.f, 1.f) * 255.f),
+				appRound(Clamp(Light.Z - 1.f, 0.f, 1.f) * 255.f),
+				0
+			);
 		}
 		else if( DoFog )
 		{
@@ -931,6 +977,7 @@ void UHardwareRenderDevice::DrawGouraudPolygon( FSceneNode* Frame, FTextureInfo&
 		}
 	}
 	ShadowData = 0;
+	OverbrightDraw = 0;
 	unguard;
 }
 
@@ -1285,6 +1332,7 @@ void UHardwareRenderDevice::SetTexture( INT Stage, FTextureInfo& Info, DWORD Pol
 	{
 		Info.CacheMaxColor();
 		Tex->MaxColor = FColor(255,255,255,1);
+		Tex->HalfLight = UnclampedLightMaps && !Tex->BC1 && Info.Format!=TEXF_P8;
 		if( Info.Format==TEXF_P8 )
 		{
 			for( INT i=0; i<NUM_PAL_COLORS; i++ )
@@ -1334,12 +1382,17 @@ void UHardwareRenderDevice::SetTexture( INT Stage, FTextureInfo& Info, DWORD Pol
 			{
 				// Light and fog maps (and, as Direct3D's device had it, any
 				// other format): their 7 bits doubled, where they are used.
+				// With light past the original's ceiling (PLAN.md M82), Render
+				// lets the channels go on to 255, and they go up as they
+				// are, with half their light, which the shader doubles.
 				const DWORD* Src = (const DWORD*)Mip->DataPtr;
 				INT UClamp = Min( Info.UClamp, LevelU ), VClamp = Min( Info.VClamp, LevelV );
 				for( INT v=0; v<VClamp; v++ )
 				{
 					DWORD* Row = (DWORD*)(Dest + v*Pitch);
-					for( INT u=0; u<UClamp; u++ )
+					if( Tex->HalfLight )
+						appMemcpy( Row, Src + v*Info.USize, UClamp*sizeof(DWORD) );
+					else for( INT u=0; u<UClamp; u++ )
 						Row[u] = Src[v*Info.USize + u] * 2;
 				}
 			}
@@ -1360,6 +1413,15 @@ void UHardwareRenderDevice::SetTexture( INT Stage, FTextureInfo& Info, DWORD Pol
 	Stages[Stage].TextureCacheID	= Info.CacheID;
 	Stages[Stage].UseMips			= UseMipmapping && Info.NumMips>1;
 	unguard;
+}
+
+//
+// Whether Render lights past the original's ceiling, for this device to
+// draw (PLAN.md M82).
+//
+UBOOL UHardwareRenderDevice::UnclampedLighting()
+{
+	return UnclampedLightMaps;
 }
 
 /*-----------------------------------------------------------------------------

@@ -208,6 +208,12 @@ class ENGINE_API URenderDevice : public USubsystem
 	virtual void TraceMesh( FSceneNode* Frame, AActor* Owner, const FVector* Verts, INT NumVerts, const FTraceTri* Tris, INT NumTris ) {}
 	virtual void TraceActor( FSceneNode* Frame, const FTraceActor* Actor ) {}
 	virtual void TraceLevelGone( ULevel* Level ) {}
+
+	// Whether the device draws light past the original's ceiling (PLAN.md
+	// M82): Render then builds light maps whose channels go on to 255,
+	// twice the 127 they stopped at, and lights meshes up to 2 rather than
+	// 1, and the device draws them so.
+	virtual UBOOL UnclampedLighting() { return 0; }
 };
 
 #endif

@@ -119,6 +119,7 @@ struct FHardwareVertex
 	DWORD	Specular;
 	FLOAT	Shares[4];		// With SCENE_MeshShadows, each traced light's share of the diffuse color, by its color in the draw's record.
 	FLOAT	Short[4];		// With SCENE_MeshShadows, how much less the diffuse color has, in red, green and blue, than its lights add up to, less what comes off it whatever the rays find; and that last, at most, in any of them.
+	DWORD	Over;			// With SCENE_Overbright, the light past full that the diffuse color has as well, 0xAARRGGBB (PLAN.md M82).
 };
 
 // What a draw does, as the scene shaders' flags.
@@ -134,6 +135,9 @@ enum ESceneFlags
 	SCENE_MeshShadows		= 128,	// Traced shadows come off a mesh's diffuse color.
 	SCENE_AO				= 256,	// With either, traced ambient occlusion darkens it as well (PLAN.md M79).
 	SCENE_SoftShadows		= 512,	// With either, its lights are spheres, and their shadows soft (PLAN.md M79).
+	SCENE_HalfLight0		= 1024,	// Stage 0's texture is a light or fog map with half its light, to go past full (PLAN.md M82).
+	SCENE_HalfLight1		= 2048,	// Stage 1's is.
+	SCENE_Overbright		= 4096,	// The vertices' Over adds to the diffuse color (PLAN.md M82).
 };
 
 // A pipeline key's bit (see UHardwareRenderDevice::PipelineKey) for the
@@ -176,6 +180,7 @@ struct FHardwareTexture
 	INT		FirstMip;			// The engine's first mipmap it has.
 	FLOAT	UScale, VScale;		// Texture coordinates from texels.
 	FColor	MaxColor;
+	UBOOL	HalfLight;			// A light or fog map with half its light, which the shader doubles: the channels go past 127, twice full (PLAN.md M82).
 };
 
 //
@@ -485,6 +490,7 @@ public:
 	BITFIELD		RayTracedAO;		// With them, ambient occlusion traced as well (PLAN.md M79).
 	BITFIELD		RayTracedSoftShadows;	// With them, soft shadows: each light a small sphere (PLAN.md M79).
 	FLOAT			RayTracedBounce;	// With them, bounce light given back where the shadows darken, this strong; 0 for none (PLAN.md M80).
+	BITFIELD		UnclampedLightMaps;	// Light maps and meshes lit past the original's ceiling, up to twice it (PLAN.md M82).
 
 	// The window.
 	SDL_Window*		Window;
@@ -537,6 +543,7 @@ public:
 	BYTE			TraceDebug;			// ETraceDebug, from the RTDEBUG command.
 	QWORD			ShadowData;			// What the device gave for the shadows of the light map or mesh being drawn, or 0.
 	DWORD			ShadowKind;			// SCENE_Shadows or SCENE_MeshShadows, which ShadowData is for.
+	UBOOL			OverbrightDraw;		// The vertices being drawn have light past full in Over (PLAN.md M82).
 
 	// Constructors.
 	void StaticConstructor();
@@ -575,6 +582,7 @@ public:
 	void TraceMesh( FSceneNode* Frame, AActor* Owner, const FVector* Verts, INT NumVerts, const FTraceTri* Tris, INT NumTris );
 	void TraceActor( FSceneNode* Frame, const FTraceActor* Actor );
 	void TraceLevelGone( ULevel* Level );
+	UBOOL UnclampedLighting();
 
 	// UHardwareRenderDevice interface: the drawing.
 	void SetBlending( DWORD PolyFlags );

@@ -13,6 +13,7 @@ layout(location=2) in vec4 InDiffuse;
 layout(location=3) in vec4 InSpecular;
 layout(location=4) in vec4 InTraceShares;	// A mesh's traced shadows (SceneTrace.frag).
 layout(location=5) in vec4 InTraceShort;
+layout(location=6) in vec4 InOver;			// Light past full, with SCENE_Overbright.
 
 layout(location=0) out vec4 TexCoord;
 layout(location=1) out vec4 Diffuse;
@@ -20,6 +21,7 @@ layout(location=2) out vec4 Specular;
 layout(location=3) out float FogCoord;
 layout(location=4) out vec4 TraceShares;
 layout(location=5) out vec4 TraceShort;
+layout(location=6) out vec4 Over;
 
 void main()
 {
@@ -33,6 +35,7 @@ void main()
 	Specular = InSpecular;
 	TraceShares = InTraceShares;
 	TraceShort  = InTraceShort;
+	Over		= InOver;
 
 	// Table fog goes by the vertex's Z, as the Direct3D 7 device the
 	// screenshot references come from computed it.
