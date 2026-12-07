@@ -203,6 +203,7 @@ static UEngine* InitEngine()
 			{ TEXT("VulkanDrv.VulkanRenderDevice"),	TEXT("RayTracedShadows"),TEXT("False") },
 			{ TEXT("VulkanDrv.VulkanRenderDevice"),	TEXT("RayTracedAO"),	TEXT("False") },
 			{ TEXT("VulkanDrv.VulkanRenderDevice"),	TEXT("RayTracedSoftShadows"),TEXT("False") },
+			{ TEXT("VulkanDrv.VulkanRenderDevice"),	TEXT("RayTracedBounce"),TEXT("2") },
 #if _WIN32
 			{ TEXT("D3D12Drv.D3D12RenderDevice"),	TEXT("UseVSync"),		TEXT("False") },
 			{ TEXT("D3D12Drv.D3D12RenderDevice"),	TEXT("MultiSamples"),	TEXT("1") },
@@ -210,6 +211,7 @@ static UEngine* InitEngine()
 			{ TEXT("D3D12Drv.D3D12RenderDevice"),	TEXT("RayTracedShadows"),TEXT("False") },
 			{ TEXT("D3D12Drv.D3D12RenderDevice"),	TEXT("RayTracedAO"),	TEXT("False") },
 			{ TEXT("D3D12Drv.D3D12RenderDevice"),	TEXT("RayTracedSoftShadows"),TEXT("False") },
+			{ TEXT("D3D12Drv.D3D12RenderDevice"),	TEXT("RayTracedBounce"),TEXT("2") },
 #endif
 		};
 		for( INT i=0; i<ARRAY_COUNT(Settings); i++ )

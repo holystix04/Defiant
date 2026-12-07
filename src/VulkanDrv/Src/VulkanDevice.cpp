@@ -347,10 +347,13 @@ UBOOL UVulkanRenderDevice::CreateDevice()
 			debugf( NAME_Init, TEXT("Vulkan: ray-traced ambient occlusion on") );
 		if( RayTracing && RayTracedSoftShadows )
 			debugf( NAME_Init, TEXT("Vulkan: soft shadows on") );
+		if( RayTracing && RayTracedBounce>0.f )
+			debugf( NAME_Init, TEXT("Vulkan: bounce light on, %.2f strong"), RayTracedBounce );
 	}
 	else if( RayTracedAO || RayTracedSoftShadows )
 	{
-		// They are part of the ray-traced shadows (PLAN.md M79).
+		// They are part of the ray-traced shadows (PLAN.md M79). Bounce
+		// light is too (M80), but it is on by default, waiting for them.
 		debugf( NAME_Init, TEXT("Vulkan: RayTracedAO and RayTracedSoftShadows need RayTracedShadows") );
 	}
 

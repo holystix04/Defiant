@@ -1520,7 +1520,7 @@ void FLightManager::SetupForSurf
 				NumLights++;
 			}
 		}
-		Frame->Viewport->RenDev->TraceSurface( Frame, SurfMover, Lights, NumLights );
+		Frame->Viewport->RenDev->TraceSurface( Frame, SurfMover, Draw->iZone, Lights, NumLights );
 	}
 
 	// Fog.

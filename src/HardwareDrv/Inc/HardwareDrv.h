@@ -118,7 +118,7 @@ struct FHardwareVertex
 	DWORD	Diffuse;		// 0xAARRGGBB, as D3DCOLOR.
 	DWORD	Specular;
 	FLOAT	Shares[4];		// With SCENE_MeshShadows, each traced light's share of the diffuse color, by its color in the draw's record.
-	FLOAT	Short[4];		// With SCENE_MeshShadows, how much less the diffuse color has, in red, green and blue, than its lights add up to, less what comes off it whatever the rays find.
+	FLOAT	Short[4];		// With SCENE_MeshShadows, how much less the diffuse color has, in red, green and blue, than its lights add up to, less what comes off it whatever the rays find; and that last, at most, in any of them.
 };
 
 // What a draw does, as the scene shaders' flags.
@@ -385,6 +385,7 @@ struct FTraceSurface
 	INT			NumLights;
 	INT			Lights[TRACE_SURFACE_LIGHTS];	// By their index in the frame's Lights.
 	UBOOL		Baked[TRACE_SURFACE_LIGHTS];	// The light map has the Bsp's shadows in this light.
+	FVector		Bounce;		// The most bounce light gives back where the shadows take light off (PLAN.md M80); nothing without it.
 };
 
 // The most lights a mesh's shadows are traced from: the strongest of those
@@ -401,7 +402,8 @@ struct FTraceActorShadows
 	INT			Mesh;		// Its instance, by its first mesh's index in Meshes, or INDEX_NONE; a mesh doesn't shadow itself.
 	INT			NumLights;
 	INT			Lights[TRACE_ACTOR_LIGHTS];	// By their index in the frame's Lights.
-	FPlane		Colors[TRACE_ACTOR_LIGHTS];	// What each one's share scales, as the draws' diffuse color has it.
+	FPlane		Colors[TRACE_ACTOR_LIGHTS];	// What each one's share scales, as the draws' diffuse color has it; W is 1 if the original didn't light the mesh with it (FTraceActorLight::Hidden).
+	FVector		Bounce;		// As FTraceSurface's, in the draws' diffuse color.
 };
 
 //
@@ -447,6 +449,14 @@ struct FTraceScene
 	FTraceActorShadows	ActorShadows;
 	QWORD				ActorData;
 	FPlane				ActorColor;
+
+	// The zone the surface about to be drawn is in, as Render lights it.
+	INT					SurfZone;
+
+	// With bounce light (PLAN.md M80), each zone's: what its surfaces
+	// reflect on average, made on the level's first frame.
+	ULevel*				BounceLevel;	// Whose zones ZoneBounce has, or NULL.
+	FVector				ZoneBounce[FBspNode::MAX_ZONES];
 };
 
 /*-----------------------------------------------------------------------------
@@ -474,6 +484,7 @@ public:
 	BITFIELD		RayTracedShadows;	// Shadows traced against the scene, on top of the original lighting (PLAN.md M78).
 	BITFIELD		RayTracedAO;		// With them, ambient occlusion traced as well (PLAN.md M79).
 	BITFIELD		RayTracedSoftShadows;	// With them, soft shadows: each light a small sphere (PLAN.md M79).
+	FLOAT			RayTracedBounce;	// With them, bounce light given back where the shadows darken, this strong; 0 for none (PLAN.md M80).
 
 	// The window.
 	SDL_Window*		Window;
@@ -560,7 +571,7 @@ public:
 	void PrecacheTexture( FTextureInfo& Info, DWORD PolyFlags );
 	UBOOL TracesShadows();
 	void TraceScene( FSceneNode* Frame, const FTraceLight* Lights, INT NumLights );
-	void TraceSurface( FSceneNode* Frame, AActor* Owner, const FTraceSurfLight* Lights, INT NumLights );
+	void TraceSurface( FSceneNode* Frame, AActor* Owner, INT iZone, const FTraceSurfLight* Lights, INT NumLights );
 	void TraceMesh( FSceneNode* Frame, AActor* Owner, const FVector* Verts, INT NumVerts, const FTraceTri* Tris, INT NumTris );
 	void TraceActor( FSceneNode* Frame, const FTraceActor* Actor );
 	void TraceLevelGone( ULevel* Level );
@@ -589,6 +600,8 @@ public:
 	QWORD TraceSurfaceShadows( FSceneNode* Frame, FSurfaceInfo& Surface, FSurfaceFacet& Facet );
 	QWORD TraceActorShadows( DWORD PolyFlags );
 	void LightTraceVertex( FHardwareVertex& V, const FTransTexture& P );
+	void MakeZoneBounce();
+	FVector ZoneBounce( INT iZone, const FPlane& Scale );
 
 	// UHardwareRenderDevice interface: what a device that traces shadows
 	// does with its API. Only a device that sets RayTracing is asked.

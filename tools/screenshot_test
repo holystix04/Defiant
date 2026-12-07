@@ -22,9 +22,9 @@ height) and keeps the list, so later runs use the same ones.
                                              the same cameras with ray-traced shadows
                                              (PLAN.md M78), against harness/shots-rt/
     tools/screenshot_test --rt-full [--record] [maps]
-                                             ... with ambient occlusion and soft shadows
-                                             as well (PLAN.md M79), against
-                                             harness/shots-rt-full/
+                                             ... with ambient occlusion, soft shadows and
+                                             bounce light as well (PLAN.md M79, M80),
+                                             against harness/shots-rt-full/
 
 References live in ~/.cache/defiant/harness/shots/<map>/ (cameras.txt and
 one PNG a camera, the frame as rendered; view/ has brightened copies to look
@@ -33,13 +33,15 @@ and are never committed (Hard Rule 1). A 64-bit test copy is compared with
 the same references, except for the cameras in harness/shots-x64/<map>/,
 where SSE2's rounding changes the picture (PLAN.md M60).
 
-With --rt, the game runs with RayTracedShadows on, and each map's cameras
+With --rt, the game runs with RayTracedShadows alone on (RayTracedBounce,
+which comes with it by default, at 0), and each map's cameras
 (the ones in shots/<map>/cameras.txt) are compared with harness/shots-rt/:
 pictures our own build took on lavapipe and reviewed by eye, since the
 original has no ray tracing (PLAN.md M78). A run whose device didn't trace
 fails. --record --rt takes them, for maps that have cameras. --rt-full is
---rt with RayTracedAO and RayTracedSoftShadows on as well, against
-harness/shots-rt-full/, which are taken and reviewed the same way.
+--rt with RayTracedAO and RayTracedSoftShadows on as well, and
+RayTracedBounce at its default, 2, against harness/shots-rt-full/, which
+are taken and reviewed the same way.
 
 A camera fails when more than --max-fraction of its pixels differ by more
 than --threshold in any channel, compared brightened (the game is dark; see
@@ -202,7 +204,7 @@ def main() -> None:
     ap.add_argument("--rt", action="store_true",
                     help="with ray-traced shadows, against harness/shots-rt/ (PLAN.md M78)")
     ap.add_argument("--rt-full", action="store_true",
-                    help="with ambient occlusion and soft shadows as well, against harness/shots-rt-full/ (PLAN.md M79)")
+                    help="with ambient occlusion, soft shadows and bounce light as well, against harness/shots-rt-full/ (PLAN.md M79, M80)")
     args = ap.parse_args()
     args.rt = args.rt or args.rt_full
     rt_flag = "--rt-full " if args.rt_full else "--rt "

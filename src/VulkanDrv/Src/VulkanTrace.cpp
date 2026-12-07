@@ -127,6 +127,7 @@ struct FVulkanTraceSurface
 	FLOAT	YAxis[4];		// Its down; w: the centre's Y.
 	FLOAT	ZAxis[4];		// Its ahead; w: 1/Proj.Z.
 	FLOAT	Normal[4];		// The surface's plane.
+	FLOAT	Bounce[4];		// The most bounce light gives back where the shadows take light off (PLAN.md M80).
 	DWORD	Lights[2];		// The frame's lights, by their address.
 	DWORD	Ignore;			// The custom index of the mover it is part of, or NO_INSTANCE.
 	DWORD	NumLights;
@@ -150,7 +151,8 @@ struct FVulkanTraceMesh
 	FLOAT	XAxis[4];		// The view's right; w: its centre's X on the frame.
 	FLOAT	YAxis[4];		// Its down; w: the centre's Y.
 	FLOAT	ZAxis[4];		// Its ahead; w: 1/Proj.Z.
-	FLOAT	Colors[TRACE_ACTOR_LIGHTS][4];
+	FLOAT	Colors[TRACE_ACTOR_LIGHTS][4];	// w: 1 if the original didn't light the mesh with it.
+	FLOAT	Bounce[4];		// The same, in the diffuse color.
 	DWORD	Lights[2];		// The frame's lights, by their address.
 	DWORD	Ignore;			// The custom index of the mesh's own instance, or NO_INSTANCE.
 	DWORD	NumLights;
@@ -1103,6 +1105,10 @@ QWORD UVulkanRenderDevice::TraceSurfaceData( const FTraceSurface& S )
 	R->Frame[0]		= (DWORD)TraceFrameAddress;
 	R->Frame[1]		= (DWORD)(TraceFrameAddress >> 32);
 	R->Masked		= S.Masked!=0;
+	R->Bounce[0]	= S.Bounce.X;
+	R->Bounce[1]	= S.Bounce.Y;
+	R->Bounce[2]	= S.Bounce.Z;
+	R->Bounce[3]	= 0.f;
 	DWORD* Lights = (DWORD*)(R+1);
 	for( INT i=0; i<S.NumLights; i++ )
 		Lights[i] = (DWORD)S.Lights[i] | (S.Baked[i] ? TRACE_BAKED : 0);
@@ -1141,6 +1147,9 @@ QWORD UVulkanRenderDevice::TraceActorData( const FTraceActorShadows& A )
 	R->Lights[1]	= (DWORD)(TraceLightsAddress >> 32);
 	R->Ignore		= A.Mesh!=INDEX_NONE ? ((DWORD)TRACEKIND_Mesh << TRACEKIND_SHIFT) | (DWORD)A.Mesh : NO_INSTANCE;
 	R->NumLights	= Min( A.NumLights, TRACE_ACTOR_LIGHTS );
+	R->Bounce[0]	= A.Bounce.X;
+	R->Bounce[1]	= A.Bounce.Y;
+	R->Bounce[2]	= A.Bounce.Z;
 	R->Debug		= TraceDebug;
 	R->FrameLights	= Trace.Lights.Num();
 	R->Frame[0]		= (DWORD)TraceFrameAddress;
@@ -1151,6 +1160,7 @@ QWORD UVulkanRenderDevice::TraceActorData( const FTraceActorShadows& A )
 		R->Colors[k][0]	= A.Colors[k].X;
 		R->Colors[k][1]	= A.Colors[k].Y;
 		R->Colors[k][2]	= A.Colors[k].Z;
+		R->Colors[k][3]	= A.Colors[k].W;
 	}
 	return Address;
 	unguard;
