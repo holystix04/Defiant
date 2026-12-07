@@ -194,15 +194,16 @@ class ENGINE_API URenderDevice : public USubsystem
 	// lights as they are in it. TraceMesh comes with each mesh drawn in the
 	// level, once Render has posed it: its vertices and the triangles they
 	// make. TraceSurface comes before a surface with a light map is drawn
-	// (DrawComplexSurface), with the lights its light map was made with, and
-	// the mover it belongs to, if any. TraceActor comes once Render has found
-	// the lights of a mesh it draws in the level, before its triangles
-	// (DrawGouraudPolygon), with them; and with NULL once they are drawn.
+	// (DrawComplexSurface), with the lights its light map was made with, the
+	// mover it belongs to, if any, and the zone it is drawn in. TraceActor
+	// comes once Render has found the lights of a mesh it draws in the
+	// level, before its triangles (DrawGouraudPolygon), with them; and with
+	// NULL once they are drawn.
 	// TraceLevelGone comes as a level is destroyed (ULevel::Destroy), to
 	// every device, whether it traces or not.
 	virtual UBOOL TracesShadows() { return 0; }
 	virtual void TraceScene( FSceneNode* Frame, const FTraceLight* Lights, INT NumLights ) {}
-	virtual void TraceSurface( FSceneNode* Frame, AActor* Owner, const FTraceSurfLight* Lights, INT NumLights ) {}
+	virtual void TraceSurface( FSceneNode* Frame, AActor* Owner, INT iZone, const FTraceSurfLight* Lights, INT NumLights ) {}
 	virtual void TraceMesh( FSceneNode* Frame, AActor* Owner, const FVector* Verts, INT NumVerts, const FTraceTri* Tris, INT NumTris ) {}
 	virtual void TraceActor( FSceneNode* Frame, const FTraceActor* Actor ) {}
 	virtual void TraceLevelGone( ULevel* Level ) {}

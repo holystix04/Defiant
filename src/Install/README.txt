@@ -111,6 +111,12 @@ In [VulkanDrv.VulkanRenderDevice], which the game adds to DS9.ini, and in
       With RayTracedShadows, True softens the shadows' edges, the more the
       further from what casts them, as lights have a size. Both cost frame
       rate on top of RayTracedShadows.
+  RayTracedBounce=2
+      With RayTracedShadows, lets some light bounce back into the shadows,
+      so a shadow in a lit room is dim rather than black: 1 gives back as
+      much as the room around reflects, more gives back more, and 0 none.
+      It never gives back more than the shadows took away, and costs next
+      to nothing.
 
 Brightness is the game's own setting (F11, or the menus); it no longer
 changes the whole desktop's gamma.

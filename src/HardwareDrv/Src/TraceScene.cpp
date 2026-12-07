@@ -26,6 +26,12 @@
 	(TRACE_ACTOR_LIGHTS) in its color, which the device's shader takes off
 	pixel by pixel where something stands in front of them, and how far the
 	color falls short of what all of them add up to.
+
+	With bounce light (PLAN.md M80), each zone's surfaces are lit once a
+	level, by the lights that stay put, to know how much light they reflect
+	on average. The shader gives back up to that much, times the setting's
+	strength, of what the shadows take off a light map or a mesh in the
+	zone.
 =============================================================================*/
 
 #include "HardwareDrv.h"
@@ -228,6 +234,7 @@ void UHardwareRenderDevice::TakeTraceLevel( ULevel* Level )
 	Trace.Masks.Empty();
 	Trace.MaskIndex.Empty();
 	Trace.Reported = 0;
+	Trace.BounceLevel = NULL;
 
 	// The Bsp's polygons, but those the brush tracker added for the movers,
 	// as fans. Each point the polygons use becomes one corner.
@@ -457,6 +464,8 @@ void UHardwareRenderDevice::TraceScene( FSceneNode* Frame, const FTraceLight* Li
 				MeasureLightRoom( Lights[i], Trace.LightRooms(i) );
 		}
 		MakeTraceView( Frame, Trace.View );
+		if( RayTracedBounce>0.f && Trace.BounceLevel!=Trace.Level )
+			MakeZoneBounce();
 	}
 	unguard;
 }
@@ -498,13 +507,15 @@ void UHardwareRenderDevice::MeasureLightRoom( const FTraceLight& Light, FTraceLi
 
 //
 // A surface with a light map is about to be drawn: the lights its light map
-// was made with, for the shadows on it (TraceSurfaceShadows).
+// was made with, for the shadows on it (TraceSurfaceShadows), and the zone
+// it is in, for bounce light.
 //
-void UHardwareRenderDevice::TraceSurface( FSceneNode* Frame, AActor* Owner, const FTraceSurfLight* Lights, INT NumLights )
+void UHardwareRenderDevice::TraceSurface( FSceneNode* Frame, AActor* Owner, INT iZone, const FTraceSurfLight* Lights, INT NumLights )
 {
 	guard(UHardwareRenderDevice::TraceSurface);
 	Trace.SurfTaken = InFrame && Trace.FrameTaken;
 	Trace.SurfOwner = Owner;
+	Trace.SurfZone	= iZone;
 	Trace.SurfLights.Empty( NumLights );
 	if( Trace.SurfTaken && NumLights>0 )
 	{
@@ -570,6 +581,8 @@ QWORD UHardwareRenderDevice::TraceSurfaceShadows( FSceneNode* Frame, FSurfaceInf
 		S.Baked[j]	= SurfLight.Baked;
 		S.NumLights	= Min( S.NumLights+1, TRACE_SURFACE_LIGHTS );
 	}
+	S.Bounce = ZoneBounce( Trace.SurfZone, FPlane(1,1,1,1) );
+
 	// Without lights to trace, ambient occlusion (PLAN.md M79) still wants it.
 	return S.NumLights || RayTracedAO ? TraceSurfaceData( S ) : 0;
 	unguard;
@@ -728,12 +741,234 @@ QWORD UHardwareRenderDevice::TraceActorShadows( DWORD PolyFlags )
 	for( INT k=0; k<S.NumLights; k++ )
 	{
 		const FPlane& Color = Trace.ActorLights(Trace.ActorTraced[k]).Color;
-		S.Colors[k] = FPlane( Color.X * MaxColor.X, Color.Y * MaxColor.Y, Color.Z * MaxColor.Z, 0.f );
+		const UBOOL Hidden = Trace.ActorLights(Trace.ActorTraced[k]).Hidden;
+		S.Colors[k] = FPlane( Color.X * MaxColor.X, Color.Y * MaxColor.Y, Color.Z * MaxColor.Z, Hidden ? 1.f : 0.f );
 	}
+	S.Bounce = ZoneBounce( Trace.Actor.Actor->Region.ZoneNumber, MaxColor );
 	Trace.ActorColor = MaxColor;
 	Trace.ActorData	 = TraceActorData( S );
 	return Trace.ActorData;
 	unguard;
+}
+
+/*-----------------------------------------------------------------------------
+	Bounce light (PLAN.md M80).
+-----------------------------------------------------------------------------*/
+
+//
+// A texture's average color, as 0 to 1, from its smallest level of detail:
+// how much of the light on it a surface with it reflects.
+//
+static FVector TextureAlbedo( UHardwareRenderDevice* RenDev, UTexture* Texture, TMap<UTexture*,FVector>& Known )
+{
+	if( !Texture )
+		return FVector( 0.5f, 0.5f, 0.5f );
+	FVector* Found = Known.Find( Texture );
+	if( Found )
+		return *Found;
+	FVector Sum( 0, 0, 0 );
+	INT Count = 0;
+	FTextureInfo Info;
+	Texture->Lock( Info, 0.0, 0, RenDev );
+	FMipmapBase* Mip = Info.NumMips>0 ? Info.Mips[Info.NumMips-1] : NULL;
+	if( Mip && Mip->DataPtr && Mip->USize>0 && Mip->VSize>0 )
+	{
+		INT Texels = Mip->USize * Mip->VSize;
+		if( Info.Format==TEXF_P8 && Info.Palette )
+		{
+			for( INT i=0; i<Texels; i++ )
+			{
+				const FColor& C = Info.Palette[Mip->DataPtr[i]];
+				Sum += FVector( C.R, C.G, C.B );
+				Count++;
+			}
+		}
+		else if( Info.Format==TEXF_RGBA8 )
+		{
+			// Blue, green, red and alpha, a byte each.
+			for( INT i=0; i<Texels; i++ )
+			{
+				const BYTE* T = Mip->DataPtr + i*4;
+				Sum += FVector( T[2], T[1], T[0] );
+				Count++;
+			}
+		}
+		else if( Info.Format==TEXF_DXT1 )
+		{
+			// The two 5:6:5 colors each block of 4x4 texels is made from.
+			INT Blocks = ((Mip->USize+3)/4) * ((Mip->VSize+3)/4);
+			for( INT i=0; i<Blocks; i++ )
+			{
+				const BYTE* Block = Mip->DataPtr + i*8;
+				for( INT k=0; k<2; k++ )
+				{
+					_WORD C = Block[k*2] | (Block[k*2+1]<<8);
+					Sum += FVector( ((C>>11)&31)*255.f/31.f, ((C>>5)&63)*255.f/63.f, (C&31)*255.f/31.f );
+					Count++;
+				}
+			}
+		}
+	}
+	Texture->Unlock( Info );
+	FVector Albedo = Count ? Sum / (Count * 255.f) : FVector( 0.5f, 0.5f, 0.5f );
+	Known.Set( Texture, Albedo );
+	return Albedo;
+}
+
+//
+// What a light that stays put puts in a light map at P, on a plane facing
+// N, where the Bsp doesn't stand in its way, as 0 to 1: SceneTrace.frag's
+// Illumination and Share, from shadow bits.
+//
+static FVector BakedShare( const FTraceLight& L, const FVector& P, const FVector& N )
+{
+	const FLOAT Src	= 254.f;
+	FVector V		= P - L.Location;
+	FLOAT SizeSq	= V.SizeSquared();
+	FLOAT RRadius	= 1.f / Max( L.Radius, 1.f );
+	FLOAT Illum;
+	if( L.Effect==LE_Cylinder )
+		Illum = Src * Max( 1.f - (V.X*V.X + V.Y*V.Y) * RRadius*RRadius, 0.f );
+	else
+	{
+		FLOAT Index = SizeSq * RRadius*RRadius * 4093.f;
+		if( Index>=4096.f )
+			return FVector( 0, 0, 0 );
+		if( L.Effect==LE_NonIncidence )
+			Illum = Src * (1.02f - appSqrt(SizeSq) * RRadius);
+		else if( L.Effect==LE_Shell )
+		{
+			FLOAT D = appSqrt( SizeSq ) * RRadius;
+			Illum = D<1.f && D>0.8f ? Src * (1.f - 10.f*Abs(D - 0.9f)) : 0.f;
+		}
+		else
+		{
+			FLOAT S			= appSqrt( (Index + 1.f) / 4096.f );
+			FLOAT Falloff	= (2.f*S*S*S - 3.f*S*S + 1.f) / S;
+			FLOAT Diffuse	= Abs( (L.Location - P) | N ) * RRadius;
+			Illum = Src * Falloff * Diffuse;
+			if( L.Effect==LE_Spotlight || L.Effect==LE_StaticSpot )
+			{
+				FLOAT VDotV	= V | L.Direction;
+				FLOAT Sine	= 1.f - L.Cone/256.f;
+				if( !(VDotV>0.f && VDotV*VDotV>Sine*Sine*SizeSq) )
+					return FVector( 0, 0, 0 );
+				FLOAT RSine = 1.f / (1.f - Sine);
+				FLOAT Scale = VDotV * RSine / appSqrt(SizeSq) - Sine * RSine;
+				Illum *= Scale*Scale;
+			}
+		}
+	}
+	FLOAT Index = Clamp( Illum, 0.f, 255.f );
+	return FVector
+	(
+		Min( Index * L.Color.X, 127.f ) * (2.f/255.f),
+		Min( Index * L.Color.Y, 127.f ) * (2.f/255.f),
+		Min( Index * L.Color.Z, 127.f ) * (2.f/255.f)
+	);
+}
+
+//
+// Each zone's bounce light: what its surfaces reflect, on average over
+// their area. A point of each triangle of the Bsp is lit by the lights that
+// don't move, where the Bsp doesn't stand between, and by its zone's
+// ambient light, as its light map would be, up to what a light map holds;
+// times its texture's average color. In a room that is closed all round,
+// one bounce of light reaches everywhere about that much. The lights are as
+// bright as they are on the level's first frame.
+//
+void UHardwareRenderDevice::MakeZoneBounce()
+{
+	guard(UHardwareRenderDevice::MakeZoneBounce);
+	ULevel* Level = Trace.Level;
+	UModel* Model = Level->Model;
+	FVector Sum[FBspNode::MAX_ZONES];
+	FLOAT Area[FBspNode::MAX_ZONES];
+	FVector Ambient[FBspNode::MAX_ZONES];
+	for( INT z=0; z<FBspNode::MAX_ZONES; z++ )
+	{
+		// The ambient light as UnLight.cpp puts it in a light map: a quarter
+		// of the zone's color in 7 bits, which the texture doubles.
+		AZoneInfo* Zone = Level->GetZoneActor( z );
+		FPlane HSV	= Zone ? FGetHSV( Zone->AmbientHue, Zone->AmbientSaturation, Zone->AmbientBrightness ) : FPlane( 0, 0, 0, 0 );
+		Ambient[z]	= FVector( HSV.X, HSV.Y, HSV.Z ) * 0.5f;
+		Sum[z]		= FVector( 0, 0, 0 );
+		Area[z]		= 0.f;
+	}
+	TArray<INT> Lights;
+	for( INT i=0; i<Trace.Lights.Num(); i++ )
+	{
+		const FTraceLight& L = Trace.Lights(i);
+		if( L.Kind!=TRACELIGHT_Moving && !L.SpecialLit && L.Radius>0.f )
+			Lights.AddItem( i );
+	}
+
+	// Every surface that has a light map and reflects light; not the sky,
+	// nor what lets light through or is unlit.
+	TMap<UTexture*,FVector> Albedos;
+	INT Samples = 0, Zones = 0;
+	for( INT iNode=0; iNode<Model->Nodes.Num(); iNode++ )
+	{
+		FBspNode& Node = Model->Nodes(iNode);
+		if( Node.NumVertices<3 || Node.iSurf<0 || Node.iSurf>=Model->Surfs.Num() || Node.iZone[1]>=FBspNode::MAX_ZONES )
+			continue;
+		if( Level->BrushTracker && Level->BrushTracker->SurfIsDynamic(Node.iSurf) )
+			continue;
+		const FBspSurf& Surf = Model->Surfs(Node.iSurf);
+		if( Surf.PolyFlags & (BSP_SEE_THROUGH | PF_FakeBackdrop | PF_Unlit) )
+			continue;
+		INT iZone		= Node.iZone[1];
+		FVector N		= Model->Vectors( Surf.vNormal );
+		FVector Albedo	= TextureAlbedo( this, Surf.Texture, Albedos );
+		FVert* Verts	= &Model->Verts( Node.iVertPool );
+		const FVector& A = Model->Points( Verts[0].pVertex );
+		for( INT j=2; j<Node.NumVertices; j++ )
+		{
+			// A point in the middle of each triangle of its fan.
+			const FVector& B = Model->Points( Verts[j-1].pVertex );
+			const FVector& C = Model->Points( Verts[j].pVertex );
+			FLOAT TriArea = ((B - A) ^ (C - A)).Size() * 0.5f;
+			if( TriArea<=0.f )
+				continue;
+			FVector P = (A + B + C) / 3.f;
+			FVector Light = Ambient[iZone];
+			for( INT k=0; k<Lights.Num(); k++ )
+			{
+				const FTraceLight& L = Trace.Lights(Lights(k));
+				if( ((L.Location - P) | N)<=0.f && L.Effect!=LE_NonIncidence )
+					continue;
+				FVector Share = BakedShare( L, P, N );
+				if( Share.X>0.f || Share.Y>0.f || Share.Z>0.f )
+					if( Model->FastLineCheck( L.Location, P + N ) )
+						Light += Share;
+			}
+			Light = FVector( Min(Light.X, 1.f), Min(Light.Y, 1.f), Min(Light.Z, 1.f) );
+			Sum[iZone]  += FVector( Light.X * Albedo.X, Light.Y * Albedo.Y, Light.Z * Albedo.Z ) * TriArea;
+			Area[iZone] += TriArea;
+			Samples++;
+		}
+	}
+	for( INT z=0; z<FBspNode::MAX_ZONES; z++ )
+	{
+		Trace.ZoneBounce[z] = Area[z]>0.f ? Sum[z] / Area[z] : FVector( 0, 0, 0 );
+		Zones += Area[z]>0.f;
+	}
+	Trace.BounceLevel = Level;
+	debugf( NAME_Init, TEXT("%s: bounce light for %s: %i zones, from %i points, %i lights and %i textures"),
+		ApiName(), Level->GetPathName(), Zones, Samples, Lights.Num(), Albedos.Num() );
+	unguard;
+}
+
+//
+// The most bounce light gives back in a zone, times Scale and the setting's
+// strength; nothing without bounce light.
+//
+FVector UHardwareRenderDevice::ZoneBounce( INT iZone, const FPlane& Scale )
+{
+	if( !(RayTracedBounce>0.f) || Trace.BounceLevel!=Trace.Level || iZone<0 || iZone>=FBspNode::MAX_ZONES )
+		return FVector( 0, 0, 0 );
+	const FVector& B = Trace.ZoneBounce[iZone];
+	return FVector( B.X * Scale.X, B.Y * Scale.Y, B.Z * Scale.Z ) * RayTracedBounce;
 }
 
 //
@@ -796,6 +1031,7 @@ void UHardwareRenderDevice::LightTraceVertex( FHardwareVertex& V, const FTransTe
 	V.Short[0] = (Max( Full.X - P.Light.X, 0.f ) - Gone.X) * MaxColor.X;
 	V.Short[1] = (Max( Full.Y - P.Light.Y, 0.f ) - Gone.Y) * MaxColor.Y;
 	V.Short[2] = (Max( Full.Z - P.Light.Z, 0.f ) - Gone.Z) * MaxColor.Z;
+	V.Short[3] = Max( Gone.X * MaxColor.X, Max(Gone.Y * MaxColor.Y, Gone.Z * MaxColor.Z) );
 }
 
 //

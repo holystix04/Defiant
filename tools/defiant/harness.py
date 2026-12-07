@@ -213,16 +213,19 @@ def edit_ini(text: str, changes: dict[str, dict[str, str]]) -> str:
 
 def write_inis(rt: bool = False, rt_full: bool = False) -> None:
     """Make Harness.ini and HarnessUser.ini afresh from the copy's own;
-    with rt, with ray-traced shadows on; with rt_full, with ambient
-    occlusion and soft shadows as well."""
+    with rt, with ray-traced shadows alone on (bounce light, which comes
+    with them by default, off); with rt_full, with ambient occlusion, soft
+    shadows and bounce light, at its default, as well."""
     sysdir = system_dir()
     ds9 = (sysdir / "DS9.ini").read_text(encoding="latin-1")
     changes = {section: dict(keys) for section, keys in INI_CHANGES.items()}
     if rt:
         changes["VulkanDrv.VulkanRenderDevice"]["RayTracedShadows"] = "True"
+        changes["VulkanDrv.VulkanRenderDevice"]["RayTracedBounce"] = "0"
     if rt and rt_full:
         changes["VulkanDrv.VulkanRenderDevice"]["RayTracedAO"] = "True"
         changes["VulkanDrv.VulkanRenderDevice"]["RayTracedSoftShadows"] = "True"
+        changes["VulkanDrv.VulkanRenderDevice"]["RayTracedBounce"] = "2"
     (sysdir / INI).write_text(edit_ini(ds9, changes), encoding="latin-1", newline="")
     shutil.copyfile(sysdir / "User.ini", sysdir / USER_INI)
 

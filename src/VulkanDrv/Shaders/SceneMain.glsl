@@ -49,7 +49,7 @@ void main()
 				Texel.rgb = Shadowed( Texel.rgb );
 		}
 		if( (C.Flags & SCENE_MeshShadows)!=0u && Kept )
-			Lit.rgb = MeshShadowed( Lit.rgb, TraceShares, TraceShort.rgb );
+			Lit.rgb = MeshShadowed( Lit.rgb, TraceShares, TraceShort );
 #endif
 
 		if( (C.Flags & SCENE_BlendDiffuseAlpha)!=0u )

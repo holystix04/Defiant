@@ -59,6 +59,7 @@ void UHardwareRenderDevice::StaticConstructor()
 	new(GetClass(),TEXT("RayTracedShadows"),RF_Public)UBoolProperty( CPP_PROPERTY(RayTracedShadows), TEXT("Options"), CPF_Config );
 	new(GetClass(),TEXT("RayTracedAO"),		RF_Public)UBoolProperty( CPP_PROPERTY(RayTracedAO     ), TEXT("Options"), CPF_Config );
 	new(GetClass(),TEXT("RayTracedSoftShadows"),RF_Public)UBoolProperty( CPP_PROPERTY(RayTracedSoftShadows), TEXT("Options"), CPF_Config );
+	new(GetClass(),TEXT("RayTracedBounce"),	RF_Public)UFloatProperty( CPP_PROPERTY(RayTracedBounce), TEXT("Options"), CPF_Config );
 
 	// Until the ini says otherwise, the Direct3D device's settings in the
 	// retail DS9.ini. Its flips waited for the display's refresh; VSync is
@@ -79,6 +80,11 @@ void UHardwareRenderDevice::StaticConstructor()
 	RayTracedShadows	= 0;
 	RayTracedAO			= 0;
 	RayTracedSoftShadows = 0;
+
+	// Bounce light comes with the ray-traced shadows unless set to 0, so
+	// that their shadows aren't black (PLAN.md M80).
+	RayTracedBounce		= 2.f;
+
 	VolumetricLighting	= 1;
 	ShinySurfaces		= 1;
 	Coronas				= 1;

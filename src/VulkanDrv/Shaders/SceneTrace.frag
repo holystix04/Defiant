@@ -26,6 +26,11 @@
 // pixel traces a ray to each of the four, against everything but the mesh
 // itself, and takes off the shares of those blocked beyond that shortfall.
 //
+// With bounce light (PLAN.md M80), some of what the shadows take comes back:
+// up to what the zone's surfaces reflect on average, which the device works
+// out once a level, and no more than was taken, so nothing is brighter than
+// the original drew it.
+//
 // With soft shadows (PLAN.md M79), a light is a small sphere rather than a
 // point: each pixel traces a few rays to points spread over it, and takes
 // off the share of the light that the blocked ones stand for. With ambient
@@ -81,6 +86,7 @@ layout(buffer_reference, std430, buffer_reference_align=16) readonly buffer FTra
 	vec4			YAxis;		// Its down; w: the centre's Y.
 	vec4			ZAxis;		// Ahead; w: 1/Proj.Z.
 	vec4			Normal;		// The surface's plane.
+	vec4			Bounce;		// The most bounce light gives back where the shadows take light off (PLAN.md M80).
 	FTraceLights	Lights;
 	uint			Ignore;		// The mover it is part of, which doesn't shadow it.
 	uint			NumLights;
@@ -102,7 +108,8 @@ layout(buffer_reference, std430, buffer_reference_align=16) readonly buffer FTra
 	vec4			XAxis;		// The view's right; w: its centre's X on the frame.
 	vec4			YAxis;		// Its down; w: the centre's Y.
 	vec4			ZAxis;		// Ahead; w: 1/Proj.Z.
-	vec4			Color[4];	// What each light's share scales, as the diffuse color has it.
+	vec4			Color[4];	// What each light's share scales, as the diffuse color has it; w: 1 if the original didn't light the mesh with it.
+	vec4			Bounce;		// The same, in the diffuse color.
 	FTraceLights	Lights;
 	uint			Ignore;		// The mesh's own instance, which doesn't shadow it.
 	uint			NumLights;
@@ -521,6 +528,10 @@ vec3 Shadowed( vec3 LightMap )
 	// is taken beyond that shortfall comes off.
 	vec3 Short	= max( Expected - LightMap, vec3(0.0) );
 	vec3 Result	= max( LightMap - max(Taken - Short, vec3(0.0)), vec3(0.0) );
+
+	// Bounce light gives back some of what was taken, as much as the room's
+	// surfaces reflect, but never more than was taken.
+	Result += min( LightMap - Result, Surf.Bounce.rgb );
 	if( (C.Flags & SCENE_AO)!=0u )
 		Result *= AOScale( Frame, P, Out, Off, NoInstance, Surf.Debug );
 	ShowTraceDebug( Surf.Debug, LightMap, Result, Traced );
@@ -531,10 +542,12 @@ vec3 Shadowed( vec3 LightMap )
 // A mesh's diffuse color, Lit, less what the shadows take off it at this
 // pixel: Shares are its four lights' shares in it, by their colors in the
 // record, and Short how far it falls short of what all its lights add up to
-// (less, when below nothing, what comes off whatever the rays find).
+// (less, when below nothing, what comes off whatever the rays find), and in
+// w what comes off whatever, at most, in any of red, green and blue.
 //
-vec3 MeshShadowed( vec3 Lit, vec4 Shares, vec3 Short )
+vec3 MeshShadowed( vec3 Lit, vec4 Shares, vec4 ShortGone )
 {
+	vec3 Short = ShortGone.rgb;
 	FTraceMesh Mesh = FTraceMesh( C.TraceData );
 	FTraceLights Lights = Mesh.Lights;
 	FTraceFrame Frame = Mesh.Frame;
@@ -560,12 +573,14 @@ vec3 MeshShadowed( vec3 Lit, vec4 Shares, vec3 Short )
 	// the mesh itself and the light's own actor. The mesh's corners are
 	// lit with it whole, so the mesh doesn't shadow itself.
 	vec3 Taken	= vec3( 0.0 );
+	vec3 Seen	= vec3( 0.0 );	// What is taken of the lights the original lit the mesh with.
 	int Traced	= 0;
 	float Off	= 0.5 + Z * (1.0/2048.0);
 	bool Soft	= (C.Flags & SCENE_SoftShadows)!=0u;
 	for( uint k=0u; k<NumLights; k++ )
 	{
 		float Share = Shares[k];
+		vec3 Before = Taken;
 		if( !(Share>0.0) )
 			continue;
 		FTraceLight L	= Lights.Light[min( Mesh.Light[k], LastLight )];
@@ -579,12 +594,25 @@ vec3 MeshShadowed( vec3 Lit, vec4 Shares, vec3 Short )
 			Taken += Share * Mesh.Color[k].rgb * SoftBlocked( Frame, P, vec3(0.0), Off, true, L, LightMask(L), Mesh.Ignore, PixelNoise(float(k)) );
 		else if( Blocked( Frame, P + Dir * Off, Dir, Dist - Off - 1.0, LightMask(L), L.Ignore, Mesh.Ignore ) )
 			Taken += Share * Mesh.Color[k].rgb;
+		if( !(Mesh.Color[k].w>0.5) )
+			Seen += Taken - Before;
 	}
 	if( Soft )
+	{
 		Taken = QuadMean( Taken );
+		Seen = QuadMean( Seen );
+	}
 
 	// Only what is taken beyond the shortfall comes off, as on a light map.
 	vec3 Result = max( Lit - max(Taken - Short, vec3(0.0)), vec3(0.0) );
+
+	// Bounce light gives back only light the original had: what was taken of
+	// the lights it lit the mesh with, beyond how far the color fell short of
+	// them (which the lights that come off whatever, at most, keeps from
+	// being too little).
+	vec3 Shortfall = max( Short + ShortGone.w, vec3(0.0) );
+	vec3 Had = clamp( Seen - Shortfall, vec3(0.0), Lit - Result );
+	Result += min( Had, Mesh.Bounce.rgb );
 	if( (C.Flags & SCENE_AO)!=0u )
 		Result *= AOScale( Frame, P, N, Off, Mesh.Ignore, Mesh.Debug );
 	ShowTraceDebug( Mesh.Debug, Lit, Result, Traced );
