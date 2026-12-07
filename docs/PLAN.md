@@ -458,7 +458,7 @@ The new settings live in the ini (§5); the player's `README.txt` lists them.
 
 | Risk | Mitigation |
 |---|---|
-| Ray-traced shadows' light model differs from `UnLight.cpp`'s, leaving light inside a shadow or dark fringes around it (M78) | The shader ports `UnLight.cpp`'s functions rather than approximating them; `RTDEBUG` and the reviewed `shots-rt` references; animated effects stay unshadowed until ported |
+| Ray-traced shadows' light model differs from `UnLight.cpp`'s, leaving light inside a shadow or dark fringes around it (M78) | The shader ports `UnLight.cpp`'s functions rather than approximating them; `RTDEBUG` and the reviewed `shots-rt` references; the animated effects too, at the level's time (M81) |
 | Moving bytecode to object indices misses a pointer site, and script crashes or silently misbehaves | Replay tests over the main systems. `XFER` and every `Stack.ReadObject`-style read go through one index reader (M58) |
 | Native and script layouts disagree on 64-bit | `UClass::Link` checks every native class's size, and the offsets of the classes `gen_classes` writes, at every start (M57) |
 | The switch from x87 to SSE changes gameplay (C3D notes say the order of terms decides rounding) | Replay tolerances, plus the first-divergence report. Where gameplay depends on the result, fix it deliberately and record the choice |
@@ -474,7 +474,7 @@ The new settings live in the ini (§5); the player's `README.txt` lists them.
 - **The settings UI:** expand the launcher, or write our own native settings overlay (M34).
 - **Render.dll's pipeline:** GPU-side visibility, batching, dynamic lighting (M4).
 - **SIMD** where profiling shows a need (M14).
-- **Opt-in visual upgrades** (M2). The first is ray-traced shadows (M78, below), then ambient occlusion and soft shadows on top of them (M79, below), then bounce light into their shadows (M80, below); each later one is a decision of its own.
+- **Opt-in visual upgrades** (M2). The first is ray-traced shadows (M78, below), then ambient occlusion and soft shadows on top of them (M79, below), then bounce light into their shadows (M80, below), and the animated light effects shadowed too (M81, below); each later one is a decision of its own.
 - **Packaging beyond the archives** (M5, M72): installers, Flatpak or AppImage, signing.
 - **More platforms** (macOS, aarch64) (M3).
 
@@ -498,7 +498,7 @@ With `RayTracedShadows` on, the first two cast shadows, and meshes are shadowed 
   - **Where the light map has less than the lights add up to**, only what is blocked beyond that shortfall comes off. That covers the light map's channels stopping at 127 where bright lights overlap, and light the map lacks for reasons the shader doesn't know.
   - A mesh's lights are the ones `UnLight.cpp` lights it with, and its 4 are the strongest where it stands. Its colour is lit at its corners, so the device lights each corner again as `FLightManager::Light` does, and the vertex carries each of the 4 lights' share and how far the colour falls short of what all its lights add up to (where a channel stops at full). They are interpolated as the colour is, and each pixel takes off the shares of the lights it can't see, beyond that shortfall.
   - Render still counts a mesh's lights as the original does (the 3 strongest seen from its centre by `LineCheck`), and gives the device as well the lights `LineCheck` hides, in full: the device traces them, and takes them off whole if they aren't among its 4, as the original never lit the mesh with them.
-  - **Shape effects** (None, Spotlight, StaticSpot, Cylinder, NonIncidence, Unidirectional, Shell and the like) are ported. **Animated ones** (Disco, Searchlight, Rotor, Interference, Shock, WateryShimmer and the like) stay unshadowed.
+  - **Shape effects** (None, Spotlight, StaticSpot, Cylinder, NonIncidence, Unidirectional, Shell and the like) are ported. **Animated ones** (Disco, Searchlight, Rotor, Interference, Shock, WateryShimmer and the like) stayed unshadowed until M81 ported them.
 - **What blocks light.**
   - Rays from **static lights to BSP** test only actors and movers, since the baked shadow bits already cover the world. Where the BSP does stand between such a light and the pixel, the light map has none of that light, so nothing comes off, and the light doesn't count towards what the light map should have. All other rays test everything, but the BSP's masked surfaces, which shadow only lights that move: the light maps were made as if they weren't there, and lamps that stay put stand inside masked fittings, which would throw bars of shadow over the rooms and the people around them (seen in M04_WorfL1a and M10_SiskoL2).
   - A light's own actor doesn't shadow it, nor does a mover shadow its own surfaces, nor a mesh itself: its corners are lit as a whole, and rays from its own faces near where they turn from the light would darken it in steps along its triangles.
@@ -554,7 +554,7 @@ With `RayTracedShadows` on, the first two cast shadows, and meshes are shadowed 
 7. Shadows on meshes, per pixel, with Render's `LineCheck` and blob-shadow changes.
 8. Masked surfaces alpha-tested.
 
-**Later, each its own decision:** the animated light effects, unclamped light maps, DXR in D3D12Drv, and light maps replaced by ray-traced direct light. Ambient occlusion and soft shadows came next (M79, below).
+**Later, each its own decision:** unclamped light maps, DXR in D3D12Drv, and light maps replaced by ray-traced direct light. Ambient occlusion and soft shadows came next (M79, below).
 
 ### Ambient occlusion and soft shadows (M79)
 
@@ -597,6 +597,19 @@ M78's shadows take light off down to nothing, and the original's light has no pa
 **What it isn't.** No light bounces from surface to surface within a zone, so there is no color bleeding, and a large zone holding rooms lit very differently has one average for all of them. Probes in each zone (a grid lit by rays, with what each can see), or rays bounced from each pixel, would do better; the first is much more work, and the second is too noisy without a denoiser or past frames (M79).
 
 **Tests.** `tools/screenshot_test --rt-full` runs it at its default with the other two, against `harness/shots-rt-full/`, whose cameras that change are recorded again and reviewed by eye. `--rt` sets it to 0, so that its references stay M78's shadows alone and don't change; nor do the gates with the settings off.
+
+### Animated light effects (M81)
+
+M78 shadowed the lights whose shape stays, and left the animated effects unshadowed: their share of a light map was neither worked out nor taken off. So a searchlight's beam or a disco light's spots went through an actor standing in them. M81 ports them, so every effect a light map has is shadowed.
+
+**What the shader works out.**
+- Each of `UnLight.cpp`'s animated spatial functions, as it lights a light map's point: Searchlight (a beam that yaws round, dark under the light), Rotor, SlowWave and FastWave (rings moving out from the light), Shock, Disco and Interference. CloudCast is spatial_None's, as before.
+- They go by the level's time. Render gives each light its effect's **phase** with the lights (`FTraceLight::Phase`, from `LevelInfo->TimeSeconds`, and for a searchlight its `LightPeriod` and `LightPhase`): what the function adds for the time to an angle, or to an index into the sine table, brought back, in double precision, into a range a float holds well: the products of the time grow large (64000 a second for Shock), and the shader's floats would lose their fractions. The searchlight's is kept at least 4π, so that the remainder over 8π the function takes has the sign it would have had.
+- The sine table's index is taken as an angle (65536 to a turn), without the table's steps.
+- **The flickers that are random texel by texel** (TorchWaver, FireWaver, and now WateryShimmer, whose random numbers average 0.8 of its light) are taken at their average, as a ray from a pixel can't follow them. Where a shadow falls, what comes off follows the average, and the flicker stays in what is left.
+- Meshes are lit without shapes, by `FLightManager::Light`, so their shadows (M78) already counted every effect. Bounce light (M80) uses only the lights that don't change, so animated ones never were in it.
+
+**Tests.** On lavapipe's 413 cameras nothing changes, so `shots-rt` and `shots-rt-full` stay as they were and their gates pass. A baked light is traced only against meshes and movers. The levels' animated lights are small, and as the levels start no character or mover stands in one. A character parked in one of Ops' FastWave lights (a local test, not in the harness) shows the shadow, pulsing with the wave. The harness's level time is fixed, so a camera that does see one stays repeatable. The gates with the settings off don't change.
 
 ## 13. Decision log
 
@@ -684,3 +697,4 @@ Decided in the planning session on 2026-11-28. The numbers follow that session's
 | M78 | (2026-12-05) The first opt-in visual upgrade (M2) is ray-traced shadows, added to the original lighting, which stays (§12). `RayTracedShadows` (False by default, `UHardwareRenderDevice`, added to the ini by the launcher as M75's settings are) gives actors and movers shadows, shadows dynamic and moving lights, and shadows meshes per pixel. Shadows are subtracted: the shader computes the 4 strongest lights' contributions with `UnLight.cpp`'s falloff and shape effects, traces one hard shadow ray each, and takes off what is blocked, clamped at 0. Rays from static lights to BSP test only actors and movers, since the baked shadow bits cover the world; masked surfaces are alpha-tested. Optional `URenderDevice` hooks give the device the level, the meshes in world space and the lights; with the setting on, Render skips the meshes' `LineCheck` light visibility and the blob shadows. VulkanDrv alone traces, with inline hardware ray queries and no fallback; D3D12Drv and devices without them log it and draw as before. `tools/screenshot_test --rt` compares against `harness/shots-rt/`, recorded by our build on lavapipe and reviewed by eye; the gates with the setting off are unchanged. Development and the gates run on a machine without a ray-tracing GPU; the owner plays each PR's build by hand on one that has it (an RTX 3080 Ti), where the frame rate is measured. Ambient occlusion, soft shadows, the animated effects and DXR are later decisions |
 | M79 | (2026-12-06) The second opt-in visual upgrade: ambient occlusion (`RayTracedAO`) and soft shadows (`RayTracedSoftShadows`), both False by default and both needing `RayTracedShadows`, in VulkanDrv's ray tracing. Soft shadows make each light a sphere of 24 units, cut off where the Bsp is nearer, with 4 rays a light a pixel; ambient occlusion traces 8 cosine-spread rays up to 96 units, past everything but a mesh's own triangles, and scales the light by `1 - occlusion`. No denoiser and no past frames: a fixed per-pixel pattern, shared across each 2×2 block. `tools/screenshot_test --rt-full` checks them against `harness/shots-rt-full/`, reviewed by eye |
 | M80 | (2026-12-06) The third opt-in visual upgrade: bounce light (`RayTracedBounce`, a strength, 0 for off, needing `RayTracedShadows`, and 2 by default, so that it comes with them). Once a level, each zone's average reflected light is worked out on the CPU from its Bsp surfaces, the lights that don't move (with the Bsp's shadows), its ambient light and its textures' average colors. The shader gives back the least of the strength times that and what the shadows took from a pixel of the original's light, before ambient occlusion. `tools/screenshot_test --rt-full` runs it at 2 with M79's settings, and `--rt` turns it off |
+| M81 | (2026-12-07) The ray-traced shadows (M78) take off the animated light effects' share too: the shader has `UnLight.cpp`'s Searchlight, Rotor, SlowWave, FastWave, Shock, Disco and Interference, at a phase Render gives each light from the level's time, and WateryShimmer at its average, as TorchWaver and FireWaver were. No test camera changes, so no reference is recorded again |

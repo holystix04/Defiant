@@ -12,6 +12,12 @@
 // nothing, less however much the light map falls short of what its lights
 // add up to.
 //
+// Every light effect UnLight.cpp's spatial functions have is worked out
+// here, the animated ones (Searchlight, Rotor, Disco, the waves and the
+// like, PLAN.md M81) at the level's time, which the device gives each light
+// as a phase. Those that flicker at random texel by texel (TorchWaver,
+// FireWaver, WateryShimmer) are taken at their average.
+//
 // A light whose light map has its shadow bits already holds the Bsp's
 // shadows: where the Bsp stands in its way, the light map has none of it to
 // take off, and elsewhere its ray tests only movers and meshes. A light
@@ -69,7 +75,7 @@ struct FTraceLight
 	uint	Effect;		// ELightEffect.
 	uint	Ignore;		// Its own actor's instance, which doesn't shadow it.
 	uint	Moves;		// It moves: the Bsp's masked surfaces shadow it.
-	uint	Pad;
+	float	Phase;		// Where its animated effect is at the moment (UnLight.cpp, TracePhase).
 	vec4	RoomLo;		// With soft shadows, how far its sphere reaches towards -X, -Y and -Z; w: its radius.
 	vec4	RoomHi;		// And towards +X, +Y and +Z.
 };
@@ -135,16 +141,102 @@ const float	AOStrength	= 1.0;		// How much of the light a hemisphere hidden all 
 const float	GoldenAngle	= 2.39996323;
 const float	TwoPi		= 6.28318531;
 
-// The light effects with a shape of their own (ELightEffect).
+// The light effects with a shape of their own (ELightEffect), animated or
+// not.
+const uint LE_Searchlight	= 4u;
+const uint LE_SlowWave		= 5u;
+const uint LE_FastWave		= 6u;
 const uint LE_StaticSpot	= 8u;
+const uint LE_Shock			= 9u;
+const uint LE_Disco			= 10u;
 const uint LE_Spotlight		= 12u;
 const uint LE_NonIncidence	= 13u;
 const uint LE_Shell			= 14u;
+const uint LE_Interference	= 16u;
 const uint LE_Cylinder		= 17u;
+const uint LE_Rotor			= 18u;
+const float Pi				= 3.14159265;
 
 // What RTDEBUG shows in place of the pixel, if anything.
 bool TraceDebugShown = false;
 vec3 TraceDebugColor = vec3( 0.0 );
+
+//
+// UnLight.cpp's sine and cosine tables (FGlobalMath), by their index: 65536
+// to a turn.
+//
+float SinTab( float i )
+{
+	return sin( i * (TwoPi/65536.0) );
+}
+float CosTab( float i )
+{
+	return cos( i * (TwoPi/65536.0) );
+}
+
+//
+// The remainder of X over Y as C's fmod has it, with X's sign.
+//
+float CMod( float X, float Y )
+{
+	return X - Y * trunc( X / Y );
+}
+
+//
+// How much an animated effect scales a light's illumination at V from it,
+// as UnLight.cpp's spatial functions do at the level's time, which Phase
+// has as each counts it (TracePhase).
+//
+float Animated( uint Effect, vec3 V, float SizeSq, float Phase )
+{
+	float FlatSq = V.x*V.x + V.y*V.y;
+
+	// UnLight.cpp's appAtan2(X, Y); nothing at the light's own place.
+	float Yaw	= FlatSq>0.0 ? atan( V.x, V.y ) : 0.0;
+	float Pitch	= SizeSq>0.0 ? atan( sqrt(FlatSq), V.z ) : 0.0;
+	if( Effect==LE_Searchlight )
+	{
+		// A beam that yaws round, dark beneath the light.
+		float Angle = CMod( 4.0*Yaw + Phase, 8.0*Pi );
+		if( !(Angle>=Pi && Angle<=3.0*Pi) )
+			return 0.0;
+		float Scale = 0.5 + 0.5*cos( Angle );
+		float D		= 0.00006 * FlatSq;
+		return D<1.0 ? Scale * D : Scale;
+	}
+	if( Effect==LE_Rotor )
+	{
+		float Scale = 0.5 + 0.5*cos( 6.0*Yaw + Phase );
+		float D		= 0.0001 * FlatSq;
+		return D<1.0 ? 1.0 - D + Scale*D : Scale;
+	}
+	if( Effect==LE_SlowWave || Effect==LE_FastWave )
+	{
+		float Dist = floor( sqrt(SizeSq) );
+		float Wave = Effect==LE_SlowWave ? 1024.0 * Dist : 2048.0 * floor( Dist/4.0 );
+		return 0.7 + 0.3*SinTab( Wave - Phase );
+	}
+	if( Effect==LE_Shock )
+	{
+		float Dist = floor( 8.0*sqrt(SizeSq) );
+		return
+			(0.9 + 0.1*SinTab( 32.0*Dist - Phase ))
+		*	(0.9 + 0.1*CosTab( 16.0*Dist + Phase ))
+		*	(0.9 + 0.1*SinTab( 16.0*floor(Dist/2.0) - Phase ));
+	}
+	if( Effect==LE_Disco )
+	{
+		// Spots that turn: dark where both waves are, and beneath the light.
+		float Scale1 = 0.5 + 0.5*cos( 11.0*Yaw + Phase );
+		float Scale2 = 0.5 + 0.5*cos( 11.0*Pitch + Phase );
+		float Scale	 = Scale1 + Scale2 - Scale1*Scale2;
+		float D		 = 0.00005 * FlatSq;
+		return 1.0 - (D<1.0 ? Scale * D : Scale);
+	}
+	if( Effect==LE_Interference )
+		return 0.5 + 0.5*cos( 11.0*Pitch + Phase );
+	return 1.0;
+}
 
 //
 // What a light puts in a surface's illumination map at P, on a plane facing
@@ -192,7 +284,7 @@ float Illumination( FTraceLight L, vec3 P, vec3 N, float Src )
 		float Scale = VDotV * RSine * inversesqrt(SizeSq) - Sine * RSine;
 		return Src * Falloff * Scale*Scale * Diffuse;
 	}
-	return Src * Falloff * Diffuse;
+	return Src * Falloff * Diffuse * Animated( L.Effect, V, SizeSq, L.Phase );
 }
 
 //
