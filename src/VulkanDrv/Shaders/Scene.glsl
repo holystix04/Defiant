@@ -12,6 +12,9 @@ const uint SCENE_Shadows			= 64u;	// Traced shadows come off the light map (Scen
 const uint SCENE_MeshShadows		= 128u;	// Traced shadows come off a mesh's diffuse color (SceneTrace.frag only).
 const uint SCENE_AO				= 256u;	// With either, traced ambient occlusion darkens it as well (SceneTrace.frag only).
 const uint SCENE_SoftShadows		= 512u;	// With either, its lights are spheres, and their shadows soft (SceneTrace.frag only).
+const uint SCENE_HalfLight0		= 1024u;	// Stage 0's texture is a light or fog map with half its light, to go past full (PLAN.md M82).
+const uint SCENE_HalfLight1		= 2048u;	// Stage 1's is.
+const uint SCENE_Overbright		= 4096u;	// The vertex's Over adds to the diffuse color (PLAN.md M82).
 
 layout(push_constant) uniform SceneConstants
 {

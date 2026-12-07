@@ -789,10 +789,12 @@ static FVector TextureAlbedo( UHardwareRenderDevice* RenDev, UTexture* Texture, 
 
 //
 // What a light that stays put puts in a light map at P, on a plane facing
-// N, where the Bsp doesn't stand in its way, as 0 to 1: SceneTrace.frag's
-// Illumination and Share, from shadow bits.
+// N, where the Bsp doesn't stand in its way, as 0 to 1 (to 2 past the
+// original's ceiling, PLAN.md M82, where its palette stops at Top, 255
+// rather than 127): SceneTrace.frag's Illumination and Share, from shadow
+// bits.
 //
-static FVector BakedShare( const FTraceLight& L, const FVector& P, const FVector& N )
+static FVector BakedShare( const FTraceLight& L, const FVector& P, const FVector& N, FLOAT Top )
 {
 	const FLOAT Src	= 254.f;
 	FVector V		= P - L.Location;
@@ -834,9 +836,9 @@ static FVector BakedShare( const FTraceLight& L, const FVector& P, const FVector
 	FLOAT Index = Clamp( Illum, 0.f, 255.f );
 	return FVector
 	(
-		Min( Index * L.Color.X, 127.f ) * (2.f/255.f),
-		Min( Index * L.Color.Y, 127.f ) * (2.f/255.f),
-		Min( Index * L.Color.Z, 127.f ) * (2.f/255.f)
+		Min( Index * L.Color.X, Top ) * (2.f/255.f),
+		Min( Index * L.Color.Y, Top ) * (2.f/255.f),
+		Min( Index * L.Color.Z, Top ) * (2.f/255.f)
 	);
 }
 
@@ -909,12 +911,13 @@ void UHardwareRenderDevice::MakeZoneBounce()
 				const FTraceLight& L = Trace.Lights(Lights(k));
 				if( ((L.Location - P) | N)<=0.f && L.Effect!=LE_NonIncidence )
 					continue;
-				FVector Share = BakedShare( L, P, N );
+				FVector Share = BakedShare( L, P, N, UnclampedLightMaps ? 255.f : 127.f );
 				if( Share.X>0.f || Share.Y>0.f || Share.Z>0.f )
 					if( Model->FastLineCheck( L.Location, P + N ) )
 						Light += Share;
 			}
-			Light = FVector( Min(Light.X, 1.f), Min(Light.Y, 1.f), Min(Light.Z, 1.f) );
+			FLOAT Full = UnclampedLightMaps ? 2.f : 1.f;
+			Light = FVector( Min(Light.X, Full), Min(Light.Y, Full), Min(Light.Z, Full) );
 			Sum[iZone]  += FVector( Light.X * Albedo.X, Light.Y * Albedo.Y, Light.Z * Albedo.Z ) * TriArea;
 			Area[iZone] += TriArea;
 			Samples++;

@@ -290,12 +290,13 @@ float Illumination( FTraceLight L, vec3 P, vec3 N, float Src )
 //
 // A light's share of a light map at P: its illumination, a byte, through
 // its palette, whose entries stop at 127, as the texture has it (its 7 bits
-// doubled).
+// doubled). Past the original's ceiling (PLAN.md M82), they stop at 255.
 //
 vec3 Share( FTraceLight L, vec3 P, vec3 N, bool IsBaked )
 {
 	float Index = min( Illumination(L, P, N, IsBaked ? 254.0 : 127.0), 255.0 );
-	return min( Index * L.Color.rgb, vec3(127.0) ) * (2.0/255.0);
+	float Top	= (C.Flags & (SCENE_HalfLight0|SCENE_HalfLight1))!=0u ? 255.0 : 127.0;
+	return min( Index * L.Color.rgb, vec3(Top) ) * (2.0/255.0);
 }
 
 //
@@ -615,7 +616,8 @@ vec3 Shadowed( vec3 LightMap )
 		Taken = QuadMean( Taken );
 
 	// Where the light map has less than its lights should give it, as where
-	// they add up past what a channel holds (Merge stops each at 127), or
+	// they add up past what a channel holds (Merge stops each at 127, or at
+	// 255 past the original's ceiling), or
 	// where something already shadows it that isn't known here, only what
 	// is taken beyond that shortfall comes off.
 	vec3 Short	= max( Expected - LightMap, vec3(0.0) );

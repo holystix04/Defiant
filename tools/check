@@ -7,6 +7,8 @@
     tools/check --smoke --build x64   ... on another build (see below)
     tools/check --smoke --rt          ... and the screenshots with ray-traced shadows,
                                       without and with AO and soft shadows
+    tools/check --smoke --unclamped   ... and the screenshots with light past the
+                                      original's ceiling
     tools/check --only x64-gcc        just this build (repeatable)
     tools/check --update-warnings     take the builds' warnings as the new baselines
 
@@ -37,6 +39,10 @@
    touches the ray tracing runs it (PLAN.md M78); and again with ambient
    occlusion, soft shadows and bounce light on (tools/screenshot_test
    --rt-full), against harness/shots-rt-full/ (PLAN.md M79, M80).
+5. With --unclamped as well, the screenshot test with light past the
+   original's ceiling (tools/screenshot_test --unclamped), against
+   harness/shots-unclamped/: every PR that touches how light maps and
+   meshes are lit or drawn runs it (PLAN.md M82).
 """
 
 from __future__ import annotations
@@ -147,6 +153,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--smoke", action="store_true", help="also run the gates that run the game")
     ap.add_argument("--rt", action="store_true", help="with --smoke, also the screenshots with ray-traced shadows")
+    ap.add_argument("--unclamped", action="store_true", help="with --smoke, also the screenshots with light past the original's ceiling")
     ap.add_argument("--update-warnings", action="store_true", help="take the builds' warnings as the baselines")
     ap.add_argument("--build", default=DEFAULT_BUILD, choices=BUILDS + list(ALIASES),
                     help=f"the build --smoke runs (default {DEFAULT_BUILD})")
@@ -155,6 +162,8 @@ def main() -> None:
     args = ap.parse_args()
     if args.rt and not args.smoke:
         ap.error("--rt goes with --smoke")
+    if args.unclamped and not args.smoke:
+        ap.error("--unclamped goes with --smoke")
     args.build = ALIASES.get(args.build, args.build)
     failures = []
 
@@ -224,6 +233,13 @@ def main() -> None:
                 failures.append("no references with ambient occlusion, soft shadows and bounce light; take them with tools/screenshot_test --rt-full --record")
             elif not run(TOOLS / "screenshot_test", "--rt-full"):
                 failures.append("the screenshot test with ambient occlusion, soft shadows and bounce light (tools/screenshot_test --rt-full)")
+
+        if args.unclamped:
+            step("screenshot test with light past the original's ceiling")
+            if not any(harness.SHOTS_UNCLAMPED.glob("*/*.png")):
+                failures.append("no references with light past the original's ceiling; take them with tools/screenshot_test --unclamped --record")
+            elif not run(TOOLS / "screenshot_test", "--unclamped"):
+                failures.append("the screenshot test with light past the original's ceiling (tools/screenshot_test --unclamped)")
 
     for f in failures:
         print(f"check: FAILED: {f}")

@@ -153,6 +153,7 @@ public:
 	static BYTE				ByteFog[0x4000];
 	static AActor*			Actor;
 	static UBOOL			TracingActor;	// A device traces the shadows on the mesh being drawn (TraceActor).
+	static UBOOL			Unclamped;		// The device draws light past the original's ceiling (PLAN.md M82).
 	static const FLocalEffectEntry Effects[LE_MAX];
 
 	// Cache items in use.
@@ -195,6 +196,7 @@ FLOAT							FLightManager::SurfTime;
 BYTE							FLightManager::ByteFog[0x4000];
 AActor*							FLightManager::Actor;
 UBOOL							FLightManager::TracingActor;
+UBOOL							FLightManager::Unclamped;
 INT								FLightManager::TemporaryTablesBuilt;
 FLOAT							FLightManager::LightDist[4096];
 FMemCache::FCacheItem*			FLightManager::ItemsToUnlock[MAX_UNLOCKED_ITEMS];
@@ -487,11 +489,13 @@ FPlane FLightManager::Light( FTransSample& Point, DWORD PolyFlags )
 	}
 	else Color = FPlane(0.5,0.5,0.5,0);
 
-	// Ambient.
+	// Ambient, up to full, or with light past the original's ceiling
+	// (PLAN.md M82) twice that.
 	FLOAT Scale = Diffuse * 1.4;
-	Color.X = Min( Color.X * Scale + AmbientVector.X, 1.f );
-	Color.Y = Min( Color.Y * Scale + AmbientVector.Y, 1.f );
-	Color.Z = Min( Color.Z * Scale + AmbientVector.Z, 1.f );
+	FLOAT Top	= Unclamped ? 2.f : 1.f;
+	Color.X = Min( Color.X * Scale + AmbientVector.X, Top );
+	Color.Y = Min( Color.Y * Scale + AmbientVector.Y, Top );
+	Color.Z = Min( Color.Z * Scale + AmbientVector.Z, Top );
 
 	// Highlight it in the editor.
 	if( (PolyFlags & PF_Selected) && GIsEditor )
@@ -551,6 +555,20 @@ static inline DWORD AddSaturatedSigned( DWORD A, DWORD B )
 	return Result;
 }
 
+// The same, each sum held to 0..255, for light past the original's ceiling
+// (PLAN.md M82): the light map's channels go on to twice what they stopped
+// at.
+static inline DWORD AddSaturatedUnsigned( DWORD A, DWORD B )
+{
+	DWORD Result = 0;
+	for( INT Shift=0; Shift<32; Shift+=8 )
+	{
+		INT Sum = (INT)((A >> Shift) & 255) + (INT)((B >> Shift) & 255);
+		Result |= (DWORD)Min( Sum, 255 ) << Shift;
+	}
+	return Result;
+}
+
 // A color scaled by a fog color, channel by channel, as the original's MMX
 // did it: each byte widened to 16 bits by repeating it (x*257), the two
 // multiplied as signed words keeping the high word, shifted down by 6 and
@@ -564,6 +582,22 @@ static inline DWORD ScaleByFog( DWORD Color, DWORD Fog )
 		SWORD B    = (SWORD)(((Fog   >> Shift) & 255) * 257);
 		_WORD High = (_WORD)(((INT)A * (INT)B) >> 16);
 		Result |= (DWORD)Min( High >> 6, 255 ) << Shift;
+	}
+	return Result;
+}
+
+// The same for a light map whose channels go past 127 (PLAN.md M82), which
+// the signed words would take as negative: the color's bytes are taken
+// whole. Where they are 127 or less, it gives what ScaleByFog gives.
+static inline DWORD ScaleByFogUnsigned( DWORD Color, DWORD Fog )
+{
+	DWORD Result = 0;
+	for( INT Shift=0; Shift<32; Shift+=8 )
+	{
+		INT A	 = (INT)(((Color >> Shift) & 255) * 257);
+		SWORD B	 = (SWORD)(((Fog >> Shift) & 255) * 257);
+		INT High = (INT)(((SQWORD)A * (INT)B) >> 16);
+		Result |= (DWORD)Clamp( (INT)(_WORD)High >> 6, 0, 255 ) << Shift;
 	}
 	return Result;
 }
@@ -624,7 +658,9 @@ void FLightManager::Merge( FTextureInfo& Tex, BYTE Effect, INT Key, FLightInfo* 
 			INT   Index = NewSrc[Skip+j];
 			if( j>=First && ((j-First) & 1) )
 				Index = Min( Index+1, 255 );
-			Dest[Skip+j] = AddSaturatedSigned( GET_COLOR_DWORD(Palette[Index]), Stream[Skip+j] );
+			Dest[Skip+j] = Unclamped
+				?	AddSaturatedUnsigned( GET_COLOR_DWORD(Palette[Index]), Stream[Skip+j] )
+				:	AddSaturatedSigned( GET_COLOR_DWORD(Palette[Index]), Stream[Skip+j] );
 		}
 
 		Src    += Tex.UClamp;
@@ -657,7 +693,9 @@ void FLightManager::MergeDistanceFog( FTextureInfo& Tex, BYTE Effect, INT Key, F
 	{
 		for( INT j=Info->MinU; j<Info->MaxU; j++ )
 		{
-			Dest[j] = ScaleByFog( Stream[j], GET_COLOR_DWORD(Palette[Src[j]]) );
+			Dest[j] = Unclamped
+				?	ScaleByFogUnsigned( Stream[j], GET_COLOR_DWORD(Palette[Src[j]]) )
+				:	ScaleByFog( Stream[j], GET_COLOR_DWORD(Palette[Src[j]]) );
 		}
 		Src    += Tex.UClamp;
 		Stream += Tex.USize;
@@ -1311,11 +1349,15 @@ void FLightInfo::ComputeFromActor( FTextureInfo* Map, FSceneNode* Frame )
 			INT FixR = 0; INT FixDR=appFloor(FloatColor.X*65536.0);
 			INT FixG = 0; INT FixDG=appFloor(FloatColor.Y*65536.0);
 			INT FixB = 0; INT FixDB=appFloor(FloatColor.Z*65536.0);
+			// Each entry stops at 127, or with light past the original's
+			// ceiling (PLAN.md M82) at 255, twice as bright; a distance
+			// fog's, which scales the light map, stays as it was.
+			INT Top = FLightManager::Unclamped && Actor->LightEffect!=LE_DistanceFog ? 255 : 127;
 			for( INT i=0; i<256; i++ )
 			{
-				Palette[i].B = Min(Unfix(FixR),127); FixR+=FixDR;
-				Palette[i].G = Min(Unfix(FixG),127); FixG+=FixDG;
-				Palette[i].R = Min(Unfix(FixB),127); FixB+=FixDB;
+				Palette[i].B = Min(Unfix(FixR),Top); FixR+=FixDR;
+				Palette[i].G = Min(Unfix(FixG),Top); FixG+=FixDG;
+				Palette[i].R = Min(Unfix(FixB),Top); FixB+=FixDB;
 				Palette[i].A = 255;
 			}
 		}
@@ -1430,6 +1472,7 @@ void FLightManager::SetupForSurf
 	Level						= Frame->Level;
 	INT iLightMap				= Level->Model->Surfs(Draw->iSurf).iLightMap;
 	LevelInfo					= Level->GetLevelInfo();
+	Unclamped					= Frame->Viewport->RenDev->UnclampedLighting();
 	Zone						= NULL;
 	TemporaryTablesBuilt		= 0;	
 	FBspSurf& Surf				= Level->Model->Surfs(Draw->iSurf);
@@ -1938,6 +1981,7 @@ DWORD FLightManager::SetupForActor( FSceneNode* InFrame, AActor* InActor, FVolAc
 	Frame     = InFrame;
 	Level	  = Frame->Level;
 	LevelInfo = Level->GetLevelInfo();
+	Unclamped = Frame->Viewport->RenDev->UnclampedLighting();
 	Actor     = InActor;
 	Zone	  = Actor->Region.Zone ? Actor->Region.Zone : LevelInfo;
 	MapCoords = NULL;

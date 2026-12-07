@@ -885,6 +885,7 @@ VkPipeline UVulkanRenderDevice::GetScenePipeline( DWORD Key )
 		{ 3, 0, VK_FORMAT_B8G8R8A8_UNORM,      (uint32_t)STRUCT_OFFSET(FHardwareVertex,Specular) },
 		{ 4, 0, VK_FORMAT_R32G32B32A32_SFLOAT, (uint32_t)STRUCT_OFFSET(FHardwareVertex,Shares)   },
 		{ 5, 0, VK_FORMAT_R32G32B32A32_SFLOAT, (uint32_t)STRUCT_OFFSET(FHardwareVertex,Short)    },
+		{ 6, 0, VK_FORMAT_B8G8R8A8_UNORM,      (uint32_t)STRUCT_OFFSET(FHardwareVertex,Over)     },
 	};
 	VkPipelineVertexInputStateCreateInfo VertexInput = { VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO };
 	VertexInput.vertexBindingDescriptionCount	= 1;
