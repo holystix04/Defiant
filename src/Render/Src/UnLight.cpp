@@ -2192,6 +2192,45 @@ void FLightManager::TraceActor( AActor* Owner )
 }
 
 //
+// Where a light's animated effect is at the level's time, for the device's
+// shader, which lights as UnLight.cpp's spatial functions do (PLAN.md
+// M81): what they add to an angle or to a SinTab index for the time,
+// brought back into a range a float holds well. The angles repeat every
+// turn, and the table every 65536.
+//
+static FLOAT TracePhase( AActor* Light, BYTE Effect, DOUBLE Time )
+{
+	switch( Effect )
+	{
+		case LE_Searchlight:
+		{
+			// spatial_SearchLight's offset, which is taken modulo 8 pi with
+			// the angle (-4 pi to 4 pi) added: kept at least 4 pi, so that
+			// the sum's sign, and with it the remainder, is the same.
+			DOUBLE Offset = Light->LightPhase*(PI/32.0) + 2.0*PI;
+			if( Light->LightPeriod )
+				Offset += 35.0*Time/Light->LightPeriod;
+			if( Offset>=4.0*PI )
+				Offset = 4.0*PI + fmod( Offset - 4.0*PI, 8.0*PI );
+			return (FLOAT)Offset;
+		}
+		case LE_Rotor:
+			return (FLOAT)fmod( 3.5*Time, 2.0*PI );
+		case LE_Disco:
+		case LE_Interference:
+			return (FLOAT)fmod( 5.0*Time, 2.0*PI );
+		case LE_SlowWave:
+			return (FLOAT)fmod( 1024.0*35.0*Time, 65536.0 );
+		case LE_FastWave:
+			return (FLOAT)fmod( 2048.0*35.0*Time, 65536.0 );
+		case LE_Shock:
+			return (FLOAT)fmod( 16.0*4000.0*Time, 65536.0 );
+		default:
+			return 0.f;
+	}
+}
+
+//
 // Gives a device that traces shadows (PLAN.md M78) the frame's level and
 // the lights in it, with the colors and brightness FLightInfo would light
 // with now, each of the kind AddLight makes it.
@@ -2201,6 +2240,7 @@ void URender::TraceScene( FSceneNode* Frame )
 	guard(URender::TraceScene);
 	FMemMark Mark(GMem);
 	ULevel* Level  = Frame->Level;
+	DOUBLE Time	   = Level->GetLevelInfo()->TimeSeconds;
 	UBOOL Realtime = (Frame->Viewport->Actor->ShowFlags & SHOW_PlayerCtrl)!=0;
 	FTraceLight* Lights = New<FTraceLight>( GMem, Level->Actors.Num() );
 	INT NumLights = 0;
@@ -2227,6 +2267,7 @@ void URender::TraceScene( FSceneNode* Frame )
 		T.Effect	 = Light->LightEffect<LE_MAX ? Light->LightEffect : LE_None;
 		T.Cone		 = Light->LightCone;
 		T.SpecialLit = Light->bSpecialLit;
+		T.Phase		 = TracePhase( Light, T.Effect, Time );
 
 		// The color, as ComputeFromActor has it.
 		FLOAT Brightness = Light->LightBrightness/255.f;

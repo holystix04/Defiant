@@ -52,34 +52,6 @@
 // be the same mesh, drawn twice (seen in a mirror, say).
 #define SAME_MESH_DISTANCE	0.01f
 
-//
-// Whether a light's effect is one the shadows are traced for: those whose
-// shape stays (UnLight.cpp's spatial_None, Spotlight, NonIncidence, Shell
-// and Cylinder, and the effects that only flicker a little, TorchWaver and
-// FireWaver). The animated ones, which sweep, wave or spin, stay unshadowed
-// (PLAN.md M78).
-//
-static UBOOL TracedEffect( BYTE Effect )
-{
-	switch( Effect )
-	{
-		case LE_None:
-		case LE_TorchWaver:
-		case LE_FireWaver:
-		case LE_CloudCast:
-		case LE_StaticSpot:
-		case LE_Warp:
-		case LE_Spotlight:
-		case LE_NonIncidence:
-		case LE_Shell:
-		case LE_Cylinder:
-		case LE_Unused:
-			return 1;
-		default:
-			return 0;
-	}
-}
-
 /*-----------------------------------------------------------------------------
 	Masked textures.
 -----------------------------------------------------------------------------*/
@@ -528,9 +500,9 @@ void UHardwareRenderDevice::TraceSurface( FSceneNode* Frame, AActor* Owner, INT 
 //
 // The shadows on a surface's light map: what the device's shader needs for
 // them, from the lights Render gave for it, or 0 if it has none to trace.
-// The strongest lights on its plane are kept: those that reach it, with an
-// effect that is traced, as bright as their color says at the distance of
-// the plane.
+// The strongest lights on its plane are kept: those that reach it, as
+// bright as their color says at the distance of the plane, whatever their
+// effect (the shader has every one UnLight.cpp has, animated or not).
 //
 QWORD UHardwareRenderDevice::TraceSurfaceShadows( FSceneNode* Frame, FSurfaceInfo& Surface, FSurfaceFacet& Facet )
 {
@@ -564,7 +536,7 @@ QWORD UHardwareRenderDevice::TraceSurfaceShadows( FSceneNode* Frame, FSurfaceInf
 		const FTraceLight& L = Trace.Lights(*Found);
 		FLOAT Bright = Max( L.Color.X, Max(L.Color.Y, L.Color.Z) );
 		FLOAT Dist	 = Abs( (L.Location - Origin) | S.Normal );
-		if( !TracedEffect(L.Effect) || Bright<=0.f || L.Radius<=0.f || (Dist>=L.Radius && L.Effect!=LE_Cylinder) )
+		if( Bright<=0.f || L.Radius<=0.f || (Dist>=L.Radius && L.Effect!=LE_Cylinder) )
 			continue;
 		FLOAT Power = Bright * Max( 1.f - Dist/L.Radius, 0.01f );
 		INT j = Min( S.NumLights, TRACE_SURFACE_LIGHTS-1 );

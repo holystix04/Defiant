@@ -68,6 +68,7 @@ struct FTraceLight
 	BYTE	Effect;		// ELightEffect.
 	BYTE	Cone;		// LightCone.
 	UBOOL	SpecialLit;	// It lights only special-lit surfaces and actors.
+	FLOAT	Phase;		// Where an animated effect is at the moment (URender::TraceScene says how each counts it).
 };
 
 //

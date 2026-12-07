@@ -111,7 +111,7 @@ struct FVulkanTraceLight
 	DWORD	Effect;			// ELightEffect.
 	DWORD	Ignore;			// The custom index of its own actor's instance, which doesn't shadow it, or NO_INSTANCE.
 	DWORD	Moves;			// It moves (TRACELIGHT_Moving): the Bsp's masked surfaces shadow it.
-	DWORD	Pad;
+	FLOAT	Phase;			// Where its animated effect is at the moment (FTraceLight::Phase).
 	FLOAT	RoomLo[4];		// With soft shadows, how far its sphere reaches towards -X, -Y and -Z (FTraceLightRoom); w: its radius.
 	FLOAT	RoomHi[4];		// And towards +X, +Y and +Z.
 };
@@ -1189,9 +1189,14 @@ void UVulkanRenderDevice::WriteTraceLights()
 		FVulkanTraceLight& Out = TraceLights[i];
 		appMemzero( &Out, sizeof(Out) );
 
-		// The two that flicker a little do it around this much of their
-		// light (UnLight.cpp's Merge).
-		FLOAT Scale = L.Effect==LE_TorchWaver ? 0.975f : L.Effect==LE_FireWaver ? 0.9f : 1.f;
+		// Those that flicker do it around this much of their light
+		// (UnLight.cpp's Merge, with random numbers from 0 to 1): a ray a
+		// pixel can't follow the flicker texel by texel.
+		FLOAT Scale
+		=	L.Effect==LE_TorchWaver		? 0.975f
+		:	L.Effect==LE_FireWaver		? 0.9f
+		:	L.Effect==LE_WateryShimmer	? 0.8f
+		:	1.f;
 		Out.Location[0]		= L.Location.X;
 		Out.Location[1]		= L.Location.Y;
 		Out.Location[2]		= L.Location.Z;
@@ -1204,6 +1209,7 @@ void UVulkanRenderDevice::WriteTraceLights()
 		Out.Direction[2]	= L.Direction.Z;
 		Out.Direction[3]	= 1.f - L.Cone/256.f;
 		Out.Effect			= L.Effect;
+		Out.Phase			= L.Phase;
 		DWORD* Own			= Instances.Find( L.Actor );
 		Out.Ignore			= Own ? *Own : NO_INSTANCE;
 		Out.Moves			= L.Kind==TRACELIGHT_Moving;
