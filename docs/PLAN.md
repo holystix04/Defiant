@@ -471,7 +471,7 @@ The new settings live in the ini (§5); the player's `README.txt` lists them.
 
 ## 12. Open decisions after 1.0
 
-- **The settings UI:** expand the launcher, or write our own native settings overlay (M34).
+- **The settings UI:** expand the launcher, or write our own native settings overlay (M34). M85 (below) chose the overlay.
 - **Render.dll's pipeline:** GPU-side visibility, batching, dynamic lighting (M4).
 - **SIMD** where profiling shows a need (M14).
 - **Opt-in visual upgrades** (M2). The first is ray-traced shadows (M78, below), then ambient occlusion and soft shadows on top of them (M79, below), then bounce light into their shadows (M80, below), and the animated light effects shadowed too (M81, below). Unclamped light maps (M82, below) are one too, though they need no ray tracing; each later one is a decision of its own.
@@ -633,6 +633,131 @@ M78 shadowed the lights whose shape stays, and left the animated effects unshado
 
 **Tests.** `tools/screenshot_test --unclamped` runs every camera with it on, against `harness/shots-unclamped/`, recorded by our build on lavapipe and reviewed by eye; `tools/check --smoke --unclamped` adds it. The gates with it off must pass unchanged, and do: the light up to the ceiling is built and drawn as before.
 
+### Sound, settings and polish (M84–M88)
+
+Five changes, none of them to the packages, each kept to native code. Each keeps the original's look and play by default, except the screenshots' file format (M86), which is a deliberate change.
+
+#### Room reverb (M84)
+
+**What the original had.** The level designers gave zones a room type, EAX 2.0's 26 environments (`AZoneInfo::ZoneRoomType`, how much of it `ZoneRoomFactor`), in 27 of the 74 retail maps; water zones get Underwater. Miles played it only through a 3D provider with room effects, such as Creative's EAX provider on a Sound Blaster Live! or Audigy. The retail ini names "Miles Fast 2D Positional Audio", which has none, so players without such a card never heard it. The audio options page (UMenu's) has a provider list and a Use Reverb box for it. Our shim (`MilesShim.cpp`) is one provider without room effects: `AIL_3D_room_type` returns -1, so Use Reverb can't be turned on (`PostEditChange` turns it back off).
+
+**What changes.**
+- The shim lists a second provider, **"Defiant Positional Audio with Reverb"**, after the one it has now. It has room types, and the provider list and Use Reverb box on the audio options page work as they did with an EAX card. The first provider stays the one the game opens when the ini names none it has (a retail ini, or a new one), so **the default sounds as now**. The player turns reverb on by picking the provider in the menus.
+- **The reverb** is our own, a miniaudio node in the shim that every 3D sample feeds:
+  - early reflections from a tapped delay;
+  - a late tail from a feedback delay network of 8 lines, with a low-pass in each loop for the high-frequency decay and all-pass filters before it for diffusion.
+- **Its settings come from the room type**, through a table of the 26 environments' EAX 2.0 values (decay time, high-frequency decay ratio, room and room HF level, reflections and reverb level and delay, diffusion, environment size). Creative published them for developers. They are numbers, not code, and the owner accepted them under Hard Rule 3 (2026-12-08) on two conditions: they are typed from Creative's own EAX 2.0 documentation, which the PR cites, and never taken from a copy in another project (OpenAL Soft's `efx-presets.h` is LGPL).
+  - Switching room types crossfades over about 50 ms, so it doesn't click.
+- **Each 3D sample** feeds the mix directly, as now, and the reverb at its effects level (`AIL_set_3D_sample_effects_level`, the zone's `ZoneRoomFactor`), through a splitter node.
+- **Obstruction** (`AIL_set_3D_sample_obstruction`), a room effect that the shim ignores now, does what EAX's did: the direct sound gets quieter and loses its high frequencies, and what it sends to the reverb doesn't. How much a factor of 1 takes off is set by ear in the PR.
+  - Without it, an obstructed 3D sound now plays at full volume, since `UnMiles.cpp` leaves 3D samples' obstruction to the provider.
+- **What it doesn't touch.** As with EAX, quick (2D) sounds and music get no room effect.
+- **The game's own changes with room types.** `UnMiles.cpp` already does them: with Use Reverb on, ambient sounds no longer fade out across the surface of water, since Underwater covers that.
+
+**Tests.** Sound is in none of the gates. Replays don't change, since sound changes no actor's state.
+- The smoke test runs as before, on the first provider.
+- The PR runs it once more with the reverb provider set in the test copy's ini.
+- It lists each environment's decay time, measured from an impulse through the node, beside the table's.
+- The owner listens on maps with room types (M03_KiraL2, M04_SiskoL1, M11_WorfL1) and in water.
+
+#### A settings overlay (M85)
+
+M34 left the settings UI for after 1.0. Every setting since phase 7 lives only in `DS9.ini`, which the player edits while the game is closed, so most players never find them. The retail menus can't gain widgets. So the game gets **an overlay of its own**, drawn natively over everything as METRICS is (M83).
+
+**Opening it.**
+- The `SETTINGS` command opens and closes it.
+- The launcher binds F7 to it, and the gamepad's Back button (`Joy7`), where the player's `User.ini` leaves them free, as it binds F12 for METRICS. The retail `User.ini` leaves both free.
+- While it's open, it **pauses the game** as `PAUSE` does, if the game wasn't already paused, and unpauses it on closing.
+- The harness never opens it.
+
+**What it shows.** Pages of settings, one setting a line, with its value and a line saying what it does, in words taken from the player's README:
+- **Display:** `HorPlusFOV`, `MenusAt4By3`, `OptionsScale`, `MaxFrameRate`, `UseVSync`, `Metrics`.
+- **Graphics:**
+  - the render device, on Windows;
+  - `MultiSamples`, `Anisotropy`, `SmoothMaskedEdges` (M87) and `UnclampedLightMaps`;
+  - the ray-tracing settings, which are greyed out, with the reason, where the device can't trace rays or `RayTracedShadows` is off.
+- **Controls:** `RawMouse`, `UseGamepad`.
+- **Sound:** reverb (M84), which sets the provider and Use Reverb together, as the audio options page does.
+
+**How it's used.**
+- Keys: up and down pick a line, left and right change its value, Enter toggles it, and Escape closes the overlay.
+- The gamepad's pad and its A and B buttons do the same.
+- The mouse can point, click and scroll.
+- In `UEngine::InputEvent` it takes every input before the console does. As with the console, a key's release still reaches the input system, so no key stays held.
+- It is drawn at the METRICS overlay's scale, in the middle 4:3 part of the frame, with the canvas's fonts.
+- Its text is our own, in English.
+
+**Applying a change.**
+- A change is saved to the ini straight away, as the menus save theirs.
+- Settings the game reads each frame take effect at once.
+- Settings a device takes when it starts (such as `MultiSamples` and `UseVSync`) take effect when the overlay closes, by starting the same device again in place (`TryRenderDevice`).
+- A new render device restarts the game, as Change on the video options page does.
+- Each line says which of the three it is, and the PR settles each setting's.
+
+**Where it lives.** Engine draws and drives it: a C++ object of the client's, with no script class and no data a layout sees. Render draws it after `DrawMetrics`.
+
+**Tests.** The gates don't open it, and they run as before. The PR adds an `-opensettings` switch for a harness screenshot of each page, which our build records and the owner reviews by eye, as `shots-rt` is.
+
+#### PNG screenshots (M86)
+
+**What it does now.** `SHOT`, which the retail `SShot` binding (F9) runs, writes `Shot0000.bmp` to `Shot0255.bmp` in `System/`, and stops taking them after 256.
+
+**What changes.**
+- It writes **PNG files to `Screenshots/`**, in the install folder (or the `-userdir=` folder), numbered on from the highest there, with no limit.
+- They're written with `stb_image_write`, vendored beside `stb_dxt` in `vendor/stb/` under the same license (MIT, or public domain).
+- Each shot is the full frame, with the player's brightness, as now.
+- Our overlays (METRICS, settings) aren't in it.
+- The game shows "Screenshot: Screenshots/Shot0003.png" as a client message, and logs it.
+- The launcher binds PrintScrn to `SShot` where the player's `User.ini` leaves it free; the retail one does.
+
+**What stays.** `UViewport::DumpScreen` picks the format from the file name's extension, so the harness's BMPs and `bRecordMovie`'s frames don't change.
+
+**Tests.** The harness doesn't use `SHOT`, so the gates don't change. The PR checks a PNG against the BMP `DumpScreen` writes of the same frame, pixel for pixel.
+
+#### Smooth edges on masked surfaces (M87)
+
+**What it does now.** `MultiSamples` (M69) smooths the edges of triangles, but not the edges a masked texture draws inside them: grates, railings, foliage. They're alpha-tested in the shader, which discards a pixel whole.
+
+**What changes.** **`SmoothMaskedEdges`** (True by default, `UHardwareRenderDevice`, so both devices have it, added to the ini by the launcher as in M75) acts only with `MultiSamples` above 1, so the default picture doesn't change.
+
+**How.**
+- An alpha-tested draw that doesn't blend gets a pipeline key bit, which turns on alpha-to-coverage: Vulkan's `alphaToCoverageEnable`, D3D12's `AlphaToCoverageEnable`.
+- The shader then writes the alpha sharpened round the original's threshold, `(a - 127.5/255) / fwidth(a) + 0.5`, clamped. It doesn't discard.
+- Coverage goes from none to full over about a pixel, and its middle is exactly where the alpha test cut, so the shapes stay the same and only their edges smooth.
+- Masked surfaces drawn with point filtering (`PF_NoSmooth`) keep their hard texel edges, since their alpha has no slope.
+- The ray tracing's alpha test on masked surfaces (M78) is its own, and doesn't change.
+
+**Tests.** The gates run with `MultiSamples=1`, and don't change. The PR compares, by eye, cameras with grates and fittings (M04_WorfL1a, M10_SiskoL2) at `MultiSamples=4`, with the setting on and off.
+
+#### Pipelines made ahead and cached (M88)
+
+**What it does now.** Both devices make a pipeline for each combination of states the first time a draw needs it (`ScenePipelines`, by `PipelineKey`), without a pipeline cache. So a map's first sight of a new combination stalls the frame, every time the game starts.
+
+**What changes.**
+- **VulkanDrv** keeps a `VkPipelineCache` in `System/VulkanDrv.cache`. **D3D12Drv** keeps an `ID3D12PipelineLibrary` in `System/D3D12Drv.cache`.
+- Each file also lists the pipeline keys the game has used. When the device starts, it **makes every listed pipeline before the first frame**.
+- **The file is checked** before it's used: a header of our own (a magic number, the key layout's version) and the driver's identity (Vulkan's vendor, device and `pipelineCacheUUID`; D3D12 reports a mismatch itself). A file that doesn't match, or is damaged, is set aside, and the device starts with none.
+- **The file is written** when the device shuts down, and when a map is left if new pipelines were made, so a crash keeps them. Each write goes to a temporary file that is then renamed.
+- **Where D3D12 has no pipeline library** (some Wine versions), the device still makes the listed pipelines ahead.
+- The drivers keep caches of their own, so most of the gain comes from making the pipelines before play rather than from the cache.
+- It has no setting; deleting the file resets it. The log says how many pipelines were made ahead and how long that took.
+
+**Tests.** Caching can't change what is drawn, so the gates pass as they do; the harness uses it too, which speeds up lavapipe's runs. The PR counts the first-visit hitches M83 logs on a few maps, before and after, on lavapipe and on the owner's machine.
+
+#### PRs, in order
+
+1. This plan.
+2. PNG screenshots (M86).
+3. Pipelines made ahead and cached (M88).
+4. Smooth masked edges (M87).
+5. Room reverb (M84).
+6. The settings overlay (M85), last, since it lists the settings the others add.
+
+Each PR:
+- runs `tools/check --smoke`;
+- puts its settings in the player's README;
+- has the launcher add new settings to the ini (M75).
+
 ## 13. Decision log
 
 Decided in the planning session on 2026-11-28. The numbers follow that session's questions.
@@ -722,3 +847,8 @@ Decided in the planning session on 2026-11-28. The numbers follow that session's
 | M81 | (2026-12-07) The ray-traced shadows (M78) take off the animated light effects' share too: the shader has `UnLight.cpp`'s Searchlight, Rotor, SlowWave, FastWave, Shock, Disco and Interference, at a phase Render gives each light from the level's time, and WateryShimmer at its average, as TorchWaver and FireWaver were. No test camera changes, so no reference is recorded again |
 | M82 | (2026-12-07) An opt-in visual upgrade without ray tracing: `UnclampedLightMaps` (False by default) lifts `UnLight.cpp`'s ceiling to twice the original's. Palettes and `Merge`'s sums stop at 255 rather than 127, meshes' colors at 2 rather than 1; the device uploads light maps at half and doubles them in the shader, carries a mesh's light past full in a new vertex color, and rolls what is past full smoothly towards white from what the original drew, so light under the ceiling looks as it did. A light map in a pass of its own still stops at full. `tools/screenshot_test --unclamped` checks it against `harness/shots-unclamped/`, reviewed by eye |
 | M83 | (2026-12-07) A performance overlay and more diagnostic logging, for reports of how the game runs. `Metrics` (`[WinDrv.WindowsClient]`: `Off` by default, `Normal` or `High`) and the `METRICS` command, which every player has (unlike `STAT`, which needs cheats): `METRICS` alone steps through the levels, `METRICS OFF`, `NORMAL`, `HIGH` or `ON` sets one, and the choice is saved; the launcher binds F12 to it when the player's `User.ini` leaves F12 free. `Normal` shows the average frame rate in the top right corner; `High` adds the 1% low, frame times, the game's tick and the scene's draw time, what Render drew (nodes, polygons, zones, meshes, sprites, dynamic lights, actors), the device's stats, the frame's size and memory. The figures are each half second's, from the time between frames shown (Engine's `GFrameMetrics`). The harness never draws it. Whatever the setting, the log gets each map's load time and, when it is left, a summary of its frames (rate, median, 1% low, the slowest), with the first hitches (frames of 250 ms or more, four times the recent average) and the time into the map they came. Start-up logs the build (`git describe`, platform, compiler), the processor, the system's memory beside the 2 GB the game is told, the true Windows version (and Wine's), the displays, the client's settings, each Vulkan device or Direct3D 12 adapter tried and why one can't be used, the chosen one's driver and memory, the swapchain's present mode, the audio device and backend, each viewport size the game sets, SDL's own errors, and a run that didn't exit cleanly before |
+| M84 | (2026-12-08) Room reverb comes back as it was with an EAX card: the Miles shim lists a second 3D provider, "Defiant Positional Audio with Reverb", with room types, so the audio options page's provider list and Use Reverb box work. The first provider stays the default, so the game sounds as before until the player picks the second. The reverb is our own (early reflections, and a feedback delay network of 8 lines), set from a table of EAX 2.0's 26 environments' published values, typed from Creative's own documentation (never from another project's copy, such as OpenAL Soft's), which the owner accepted under Hard Rule 3. 3D samples feed it at their zone's `ZoneRoomFactor`; quick sounds and music don't. Obstruction muffles and lowers the direct sound, as EAX's did. |
+| M85 | (2026-12-08) The settings UI (M34) is a native overlay, drawn over everything as METRICS is (M83). The `SETTINGS` command opens it, and the launcher binds F7 and the gamepad's Back (`Joy7`) to it where `User.ini` leaves them free. It pauses the game while open, and shows pages of the ini-only settings with a line on each, in our own English text. A change is saved at once and applies at once, when the device restarts in place as the overlay closes, or when the game restarts, as each line says. No script class or layout changes. |
+| M86 | (2026-12-08) `SHOT` (and the retail `SShot` on F9) writes PNG files, with `stb_image_write`, to `Screenshots/` in the install or `-userdir=` folder, numbered without the old limit of 256, without our overlays, and says where on screen. The launcher binds PrintScrn to `SShot` where it is free. `DumpScreen` picks the format from the extension, so the harness and movie frames stay BMP. A deliberate change from the original's `System/Shot*.bmp`. |
+| M87 | (2026-12-08) `SmoothMaskedEdges` (True by default, both devices) turns on alpha-to-coverage for alpha-tested draws that don't blend, when `MultiSamples` is above 1. The shader writes alpha sharpened round the original's threshold of 127 rather than discarding, so masked shapes stay the same and only their edges smooth. With one sample, nothing changes. |
+| M88 | (2026-12-08) Both devices keep their pipelines on disk (`System/VulkanDrv.cache`, a `VkPipelineCache`; `System/D3D12Drv.cache`, an `ID3D12PipelineLibrary`) with the pipeline keys the game has used, and make those pipelines when the device starts, before the first frame. A file whose header or driver doesn't match is set aside. There is no setting; deleting the file resets it. |
