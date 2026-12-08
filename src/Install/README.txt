@@ -156,6 +156,18 @@ Shot0000.png, Shot0001.png and so on, with no limit. The game says the
 file's name on screen. In the console, SHOT does the same. The original
 wrote System/Shot0000.bmp to Shot0255.bmp.
 
+Room reverb
+-----------
+
+With an EAX sound card, the original gave each area's sounds the echo of
+the place they were in: a stone room, a hallway, a cave, under water. This
+build has that reverb itself, on any sound card. It is off by default, so
+the game sounds as it always did. To turn it on, in the audio options pick
+"Defiant Positional Audio with Reverb" under 3D Sound Providers, and tick
+Use Reverb. (In DS9.ini, [Miles.MilesAudioSubsystem]:
+AudioProvider=Defiant_Positional_Audio_with_Reverb and UseReverb=True.)
+With it, sounds behind walls are also muffled, as they were with EAX.
+
 When something goes wrong
 -------------------------
 
