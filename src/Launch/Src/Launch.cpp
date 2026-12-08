@@ -151,6 +151,11 @@ static UEngine* InitEngine()
 	guard(InitEngine);
 	FTime LoadTime = appSeconds();
 
+	// The file that says the game is running is still there if the last
+	// run crashed or was killed.
+	if( GFileManager->FileSize(TEXT("Running.ini"))>=0 )
+		debugf( NAME_Init, TEXT("The last run didn't exit cleanly (Running.ini is still there)") );
+
 	// The first run of a version before 220: name the saved games.
 	INT FirstRun=0;
 	GConfig->GetInt( TEXT("FirstRun"), TEXT("FirstRun"), FirstRun );
@@ -197,6 +202,7 @@ static UEngine* InitEngine()
 		static const TCHAR* Settings[][3] =
 		{
 			{ TEXT("WinDrv.WindowsClient"),			TEXT("OptionsScale"),	TEXT("0") },
+			{ TEXT("WinDrv.WindowsClient"),			TEXT("Metrics"),		TEXT("Off") },
 			{ TEXT("VulkanDrv.VulkanRenderDevice"),	TEXT("UseVSync"),		TEXT("False") },
 			{ TEXT("VulkanDrv.VulkanRenderDevice"),	TEXT("MultiSamples"),	TEXT("1") },
 			{ TEXT("VulkanDrv.VulkanRenderDevice"),	TEXT("Anisotropy"),		TEXT("1") },
@@ -222,6 +228,13 @@ static UEngine* InitEngine()
 			if( !GConfig->GetString( Settings[i][0], Settings[i][1], Value ) )
 				GConfig->SetString( Settings[i][0], Settings[i][1], Settings[i][2] );
 		}
+
+		// F12, which the game leaves free, steps through the METRICS
+		// overlay's levels, unless the player has bound it to something.
+		FString F12;
+		GConfig->GetString( TEXT("Engine.Input"), TEXT("F12"), F12, TEXT("User") );
+		if( F12==TEXT("") )
+			GConfig->SetString( TEXT("Engine.Input"), TEXT("F12"), TEXT("Metrics"), TEXT("User") );
 	}
 
 	// The file that says the game is running.

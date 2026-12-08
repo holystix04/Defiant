@@ -10,7 +10,9 @@
 // The system's headers first, so that Core's macros can't reach into them.
 #include <limits.h>
 #include <pwd.h>
+#include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/utsname.h>
 #include <unistd.h>
 #include "CorePrivate.h"
@@ -86,13 +88,31 @@ CORE_API const TCHAR* appUserName()
 	Starting up.
 -----------------------------------------------------------------------------*/
 
-// Logs the system's name and version.
+// Logs the system's name and version, and the processor's name.
 void appPlatformPreInit()
 {
 	guard(appPlatformPreInit);
 	utsname Name;
 	if( uname( &Name )==0 )
 		debugf( NAME_Init, TEXT("Detected: %s %s (%s)"), Name.sysname, Name.release, Name.machine );
+	if( FILE* CpuInfo = fopen( "/proc/cpuinfo", "r" ) )
+	{
+		char Line[512];
+		while( fgets( Line, sizeof(Line), CpuInfo ) )
+		{
+			char* Colon = strchr( Line, ':' );
+			if( strncmp( Line, "model name", 10 )==0 && Colon )
+			{
+				char* Value = Colon + 1;
+				while( *Value==' ' )
+					Value++;
+				Value[strcspn( Value, "\r\n" )] = 0;
+				debugf( NAME_Init, TEXT("CPU: %s"), Value );
+				break;
+			}
+		}
+		fclose( CpuInfo );
+	}
 	unguard;
 }
 

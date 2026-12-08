@@ -80,6 +80,13 @@ In [WinDrv.WindowsClient]:
       JoyY, JoyU and JoyV, and JoyPovUp and the like.
   RawMouse=True
       The mouse's own motion, without the desktop's acceleration.
+  Metrics=Off
+      A performance overlay in the top right corner. Normal shows the
+      frame rate; High shows the frame rate and frame times, the time the
+      game and the drawing took, and what was drawn. F12 steps through
+      Off, Normal and High (unless you have bound F12 to something else;
+      in the console, METRICS does the same, and METRICS OFF, NORMAL or
+      HIGH picks one).
 
 On Windows the game draws with Direct3D 12, or with Vulkan if you
 choose: in Options, Video, Change restarts the game and asks which. (In
@@ -128,6 +135,15 @@ In [VulkanDrv.VulkanRenderDevice], which the game adds to DS9.ini, and in
 
 Brightness is the game's own setting (F11, or the menus); it no longer
 changes the whole desktop's gamma.
+
+When something goes wrong
+-------------------------
+
+System/DS9.log says what the game did on its last run: the build, your
+system, graphics card and driver, displays, sound device and settings, the
+maps it loaded and how fast each one ran, and, after a crash, where it
+crashed. On Windows a crash also leaves System/DS9.dmp. Include them with a
+report; System/Install.log too if the install went wrong.
 
 Licenses
 --------

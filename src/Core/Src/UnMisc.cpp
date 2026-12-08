@@ -1405,6 +1405,26 @@ CORE_API const TCHAR* appCmdLine()
 	return GCmdLine;
 }
 
+// This build: its version, as git describes it (cmake/version.cmake), its
+// platform and its compiler, for the log.
+extern const char GDefiantVersion[];
+#if _WIN32
+	#define DEFIANT_PLATFORM TEXT("64-bit Windows")
+#else
+	#define DEFIANT_PLATFORM TEXT("64-bit Linux")
+#endif
+#if defined(__clang__)
+	#define DEFIANT_COMPILER TEXT("Clang ") TEXT(__clang_version__)
+#elif defined(__GNUC__)
+	#define DEFIANT_COMPILER TEXT("GCC ") TEXT(__VERSION__)
+#elif defined(_MSC_VER)
+	#define DEFIANT_STR2(x) #x
+	#define DEFIANT_STR(x) DEFIANT_STR2(x)
+	#define DEFIANT_COMPILER TEXT("MSVC ") TEXT(DEFIANT_STR(_MSC_FULL_VER))
+#else
+	#define DEFIANT_COMPILER TEXT("an unknown compiler")
+#endif
+
 // Brings Core up: tables, globals, memory, names, the ini files, the
 // configuration and the object system.
 CORE_API void appInit( const TCHAR* InPackage, const TCHAR* InCmdLine, FMalloc* InMalloc, FOutputDevice* InLog, FOutputDeviceError* InError, FFeedbackContext* InWarn, FFileManager* InFileManager, FConfigCache*(*ConfigFactory)(), UBOOL RequireConfig )
@@ -1460,6 +1480,7 @@ CORE_API void appInit( const TCHAR* InPackage, const TCHAR* InCmdLine, FMalloc* 
 	debugf( NAME_Init, TEXT("Build: %i"), ENGINE_BUILD );
 	debugf( NAME_Init, TEXT("Version: %i"), ENGINE_VERSION );
 	debugf( NAME_Init, TEXT("Compiled: %s %s"), TEXT("Nov  6 2000"), TEXT("12:41:50") );
+	debugf( NAME_Init, TEXT("Defiant: %s, %s, built with %s"), ANSI_TO_TCHAR(GDefiantVersion), DEFIANT_PLATFORM, DEFIANT_COMPILER );
 	debugf( NAME_Init, TEXT("Command line: %s"), appCmdLine() );
 	debugf( NAME_Init, TEXT("Base directory: %s"), appBaseDir() );
 	debugf( NAME_Init, TEXT("Character set: %s"), sizeof(TCHAR)==1 ? TEXT("ANSI") : TEXT("Unicode") );

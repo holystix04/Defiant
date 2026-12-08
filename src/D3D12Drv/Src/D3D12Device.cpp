@@ -222,8 +222,15 @@ UBOOL UD3D12RenderDevice::CreateDevice()
 			DXGI_ADAPTER_DESC1 Desc;
 			Adapter->GetDesc1( &Desc );
 			UBOOL Software = (Desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)!=0;
-			if( Software==(Pass==1) && SUCCEEDED( CreateDevice12( Adapter, D3D_FEATURE_LEVEL_11_0, PPV(Device) ) ) )
-				debugf( NAME_Init, TEXT("Direct3D 12: %s"), FromWide(Desc.Description) );
+			if( Software==(Pass==1) )
+			{
+				// Each adapter tried is logged, for when the game picks
+				// another than the player expects.
+				HRESULT Created = CreateDevice12( Adapter, D3D_FEATURE_LEVEL_11_0, PPV(Device) );
+				debugf( NAME_Init, TEXT("Direct3D 12: %s%s, vendor %04x device %04x, %i MB of video memory: %s"),
+					FromWide(Desc.Description), Software ? TEXT(" (software)") : TEXT(""), Desc.VendorId, Desc.DeviceId,
+					(INT)(Desc.DedicatedVideoMemory>>20), SUCCEEDED(Created) ? TEXT("chosen") : TEXT("no feature level 11.0") );
+			}
 			Adapter->Release();
 		}
 	}
@@ -625,7 +632,8 @@ UBOOL UD3D12RenderDevice::UpdateSwapchain()
 		}
 		Device->CreateRenderTargetView( BackBuffers[i], NULL, CpuHandle(RtvHeap, RtvSize, i) );
 	}
-	debugf( NAME_Init, TEXT("Direct3D 12: swapchain %ix%i, %i buffers"), Width, Height, D3D12_BACK_BUFFERS );
+	debugf( NAME_Init, TEXT("Direct3D 12: swapchain %ix%i, %i buffers, %s"), Width, Height, D3D12_BACK_BUFFERS,
+		UseVSync ? TEXT("waiting for the display") : SupportsTearing ? TEXT("not waiting, with tearing") : TEXT("not waiting") );
 	return 1;
 	unguard;
 }

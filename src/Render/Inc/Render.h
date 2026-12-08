@@ -476,6 +476,7 @@ class RENDER_API URender : public URenderBase
 	void CleanupProjectedShadow( FDynamicSprite* Sprite );
 	void ShowStat( FSceneNode* Frame, const TCHAR* Fmt, ... );
 	void DrawStats( FSceneNode* Frame );
+	void DrawMetrics( FSceneNode* Frame );
 	INT ClipDecal( FSceneNode* Frame, FDecal* Decal, UModel* Model, FBspSurf* Surf, FSavedPoly* Poly, FTransTexture**& DecalPoints, INT& NumPts );
 
 	// Ray-traced shadows (PLAN.md M78): what a device that traces them is

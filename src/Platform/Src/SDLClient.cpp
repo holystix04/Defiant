@@ -73,6 +73,21 @@ void UWindowsClient::Init( UEngine* InEngine )
 	INT Version = SDL_GetVersion();
 	debugf( NAME_Init, TEXT("SDL %i.%i.%i, video driver %s"), SDL_VERSIONNUM_MAJOR(Version), SDL_VERSIONNUM_MINOR(Version), SDL_VERSIONNUM_MICRO(Version), SDL_GetCurrentVideoDriver() );
 
+	// The displays, as the desktop has them.
+	INT NumDisplays = 0;
+	SDL_DisplayID* Displays = SDL_GetDisplays( &NumDisplays );
+	SDL_DisplayID Primary = SDL_GetPrimaryDisplay();
+	for( INT i=0; i<NumDisplays; i++ )
+	{
+		TCHAR DisplayName[256];
+		appFromUtf8( SDL_GetDisplayName(Displays[i]) ? SDL_GetDisplayName(Displays[i]) : "", DisplayName, ARRAY_COUNT(DisplayName) );
+		const SDL_DisplayMode* Mode = SDL_GetDesktopDisplayMode( Displays[i] );
+		if( Mode )
+			debugf( NAME_Init, TEXT("Display %i: %s, %ix%i at %.2f Hz, scale %.2f%s"), i, DisplayName, Mode->w, Mode->h, Mode->refresh_rate,
+				SDL_GetDisplayContentScale(Displays[i]), Displays[i]==Primary ? TEXT(", primary") : TEXT("") );
+	}
+	SDL_free( Displays );
+
 	// Put the configuration to use.
 	PostEditChange();
 	if( ParseParam(appCmdLine(),TEXT("defaultres")) )
@@ -80,6 +95,14 @@ void UWindowsClient::Init( UEngine* InEngine )
 		WindowedViewportX = FullscreenViewportX = 640;
 		WindowedViewportY = FullscreenViewportY = 480;
 	}
+
+	// The settings that decide how the game looks and plays, for reports
+	// of either.
+	debugf( NAME_Init, TEXT("Client: %s, windowed %ix%i, full screen %ix%i, brightness %.1f, HorPlusFOV=%i MenusAt4By3=%i MaxFrameRate=%.0f OptionsScale=%i UseGamepad=%i UseJoystick=%i RawMouse=%i Metrics=%s"),
+		StartupFullscreen ? TEXT("full screen") : TEXT("windowed"),
+		WindowedViewportX, WindowedViewportY, FullscreenViewportX, FullscreenViewportY, Brightness,
+		HorPlusFOV, MenusAt4By3, MaxFrameRate, OptionsScale, UseGamepad, UseJoystick, RawMouse,
+		Metrics==METRICS_High ? TEXT("High") : Metrics==METRICS_Normal ? TEXT("Normal") : TEXT("Off") );
 	debugf( NAME_Init, TEXT("Client initialized") );
 	unguard;
 }

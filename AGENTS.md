@@ -139,6 +139,7 @@ writes the 64-bit `DS9.exe` to `build/x64-msvc/system/`. On Windows, the `x64-ms
   - SDL gamepads and `RawMouse` (M70);
   - and dropped the 32-bit build (M71).
 - **After 1.0,** D3D12Drv (`src/D3D12Drv/`, Windows only, PLAN.md M77) draws what VulkanDrv draws, with Direct3D 12, and is the Windows build's default device; Linux's is VulkanDrv. What the two share moved into `src/HardwareDrv/`. Its HLSL shaders are compiled by the Windows SDK's fxc, under Wine through `cmake/msvc-wine/x64/fxc` on Linux. The options menu's video page switches devices: Change restarts with `-changevideo`, which asks which one to use. The tests still run Vulkan; `DEFIANT_RENDER_DEVICE=D3D12Drv.D3D12RenderDevice` on a Windows test copy runs D3D12 on Wine's vkd3d.
+- **After 1.0,** the `METRICS` command and `Metrics` setting (`Off`, `Normal`, `High`; F12 when free) show a performance overlay (Render's `URender::DrawMetrics`, from Engine's `GFrameMetrics`), and the log has more for diagnosing reports: the build's `git describe`, the CPU, displays, settings, each GPU tried and why one wasn't used, the audio device, each map's load time, its frame rate summed up when left, and its hitches (PLAN.md M83).
 
 ## How to Work
 
