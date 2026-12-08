@@ -9,6 +9,10 @@
 	ones around them.
 =============================================================================*/
 
+// Whether our overlays (METRICS) are drawn: SHOT turns them off while it
+// draws the frame it saves.
+ENGINE_API extern UBOOL GDrawOverlays;
+
 // What the METRICS overlay shows (UClient::Metrics).
 enum EMetricsLevel
 {

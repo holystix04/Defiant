@@ -743,7 +743,7 @@ void URender::DrawMetrics( FSceneNode* Frame )
 	UViewport* Viewport = Frame->Viewport;
 	UClient*   Client   = Viewport->GetOuterUClient();
 	UCanvas*   Canvas   = Viewport->Canvas;
-	if( !Client || !Canvas || Client->Metrics==METRICS_Off || GHarness.Active || GIsEditor )
+	if( !Client || !Canvas || Client->Metrics==METRICS_Off || !GDrawOverlays || GHarness.Active || GIsEditor )
 		return;
 	const FFrameSummary& S = GFrameMetrics.Summary();
 	FMetricsLine Lines[12];

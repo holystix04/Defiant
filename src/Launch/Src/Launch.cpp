@@ -229,12 +229,21 @@ static UEngine* InitEngine()
 				GConfig->SetString( Settings[i][0], Settings[i][1], Settings[i][2] );
 		}
 
-		// F12, which the game leaves free, steps through the METRICS
-		// overlay's levels, unless the player has bound it to something.
-		FString F12;
-		GConfig->GetString( TEXT("Engine.Input"), TEXT("F12"), F12, TEXT("User") );
-		if( F12==TEXT("") )
-			GConfig->SetString( TEXT("Engine.Input"), TEXT("F12"), TEXT("Metrics"), TEXT("User") );
+		// Keys the game leaves free get our commands, unless the player has
+		// bound them to something: F12 steps through the METRICS overlay's
+		// levels, and PrintScrn takes a screenshot as F9 does.
+		static const TCHAR* Bindings[][2] =
+		{
+			{ TEXT("F12"),		TEXT("Metrics") },
+			{ TEXT("PrintScrn"),TEXT("SShot") },
+		};
+		for( INT i=0; i<ARRAY_COUNT(Bindings); i++ )
+		{
+			FString Bound;
+			GConfig->GetString( TEXT("Engine.Input"), Bindings[i][0], Bound, TEXT("User") );
+			if( Bound==TEXT("") )
+				GConfig->SetString( TEXT("Engine.Input"), Bindings[i][0], Bindings[i][1], TEXT("User") );
+		}
 	}
 
 	// The file that says the game is running.

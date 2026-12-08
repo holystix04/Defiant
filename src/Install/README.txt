@@ -136,6 +136,15 @@ In [VulkanDrv.VulkanRenderDevice], which the game adds to DS9.ini, and in
 Brightness is the game's own setting (F11, or the menus); it no longer
 changes the whole desktop's gamma.
 
+Screenshots
+-----------
+
+F9, or Print Screen (unless you have bound it to something else), saves
+the frame as a PNG file in the Screenshots folder, beside System:
+Shot0000.png, Shot0001.png and so on, with no limit. The game says the
+file's name on screen. In the console, SHOT does the same. The original
+wrote System/Shot0000.bmp to Shot0255.bmp.
+
 When something goes wrong
 -------------------------
 

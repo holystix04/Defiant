@@ -6,6 +6,12 @@
 #include "UnRender.h"
 #include "UnNet.h"
 
+// PNG screenshots (DumpScreen), written through the file manager.
+#define STB_IMAGE_WRITE_STATIC
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#define STBI_WRITE_NO_STDIO
+#include "stb_image_write.h"
+
 /*-----------------------------------------------------------------------------
 	URenderDevice.
 -----------------------------------------------------------------------------*/
@@ -463,10 +469,25 @@ void UViewport::Unlock( UBOOL Blit )
 }
 
 //
-// Save the screen as a bitmap file of 16 or 24 bits per pixel.
+// stb_image_write's output, to a file the file manager opened.
+//
+static void WritePngData( void* Context, void* Data, int Size )
+{
+	((FArchive*)Context)->Serialize( Data, Size );
+}
+
+//
+// Save the screen to a file: a PNG if the name ends in .png, otherwise a
+// bitmap of 16 or 24 bits per pixel.
 //
 void UViewport::DumpScreen( TCHAR* Filename, INT BitCount )
 {
+	INT NameLen = appStrlen(Filename);
+	if( NameLen>=4 && appStricmp(Filename+NameLen-4,TEXT(".png"))==0 )
+	{
+		DumpScreenPng( Filename );
+		return;
+	}
 	FMemMark Mark(GMem);
 	FColor* Buf;
 	// Read through a reference (no code of its own): the original's operands of
@@ -545,6 +566,69 @@ void UViewport::DumpScreen( TCHAR* Filename, INT BitCount )
 		delete Ar;
 	}
 	Mark.Pop();
+}
+
+//
+// Save the screen as a PNG file, 24 bits per pixel. ReadPixels gives each
+// pixel's bytes in a bitmap's order, blue first, and PNG wants red first.
+//
+UBOOL UViewport::DumpScreenPng( const TCHAR* Filename )
+{
+	FMemMark Mark(GMem);
+	FColor* Buf = new(GMem,SizeY*SizeX)FColor;
+	RenDev->ReadPixels( Buf, 32 );
+	BYTE* Rgb = new(GMem,SizeY*SizeX*3)BYTE;
+	for( INT i=0; i<SizeY*SizeX; i++ )
+	{
+		const BYTE* Src = (const BYTE*)&Buf[i];
+		Rgb[i*3+0] = Src[2];
+		Rgb[i*3+1] = Src[1];
+		Rgb[i*3+2] = Src[0];
+	}
+	UBOOL Result = 0;
+	FArchive* Ar = GFileManager->CreateFileWriter( Filename );
+	if( Ar )
+	{
+		Result = stbi_write_png_to_func( WritePngData, Ar, SizeX, SizeY, 3, Rgb, SizeX*3 )!=0 && !Ar->IsError();
+		delete Ar;
+	}
+	Mark.Pop();
+	return Result;
+}
+
+//
+// SHOT: draw the frame again without our overlays and save it as the next
+// PNG in Screenshots/, beside System/, numbered on from the highest there.
+// The original wrote System/Shot0000.bmp to Shot0255.bmp and then stopped.
+//
+void UViewport::TakeScreenshot()
+{
+	guard(UViewport::TakeScreenshot);
+	static const TCHAR* Folder = TEXT("..") PATH_SEPARATOR TEXT("Screenshots");
+	GFileManager->MakeDirectory( Folder );
+	INT Next = 0;
+	TArray<FString> Shots = GFileManager->FindFiles( *(FString(Folder) * TEXT("Shot*.png")), 1, 0 );
+	for( INT i=0; i<Shots.Num(); i++ )
+	{
+		const TCHAR* Digits = *Shots(i) + 4;
+		if( appIsDigit(*Digits) )
+			Next = Max( Next, appAtoi(Digits)+1 );
+	}
+	FString ShotName = FString::Printf( TEXT("Shot%04i.png"), Next );
+	FString File = FString(Folder) * ShotName;
+
+	GDrawOverlays = 0;
+	GetOuterUClient()->Engine->Draw( this );
+	GDrawOverlays = 1;
+	if( DumpScreenPng( *File ) )
+	{
+		FString Shown = FString(TEXT("Screenshots/")) + ShotName;
+		debugf( TEXT("Screenshot: %s"), *File );
+		if( Actor )
+			Actor->eventClientMessage( *FString::Printf(TEXT("Screenshot: %s"), *Shown), NAME_None, 0 );
+	}
+	else debugf( NAME_Warning, TEXT("Couldn't write the screenshot %s"), *File );
+	unguard;
 }
 
 /*-----------------------------------------------------------------------------
@@ -640,19 +724,7 @@ UBOOL UViewport::Exec( const TCHAR* Cmd, FOutputDevice& Ar )
 	}
 	else if( ParseCommand(&Cmd,TEXT("SHOT")) )
 	{
-		// Find a free name.
-		TCHAR File[32];
-		for( INT i=0; i<256; i++ )
-		{
-			appSprintf( File, TEXT("Shot%04i.bmp"), i );
-			if( GFileManager->FileSize(File) < 0 )
-				break;
-		}
-		if( GFileManager->FileSize(File) < 0 )
-		{
-			GetOuterUClient()->Engine->Draw( this );
-			DumpScreen( File, 32 );
-		}
+		TakeScreenshot();
 		return 1;
 	}
 	else if( ParseCommand(&Cmd,TEXT("SHOWWORLD")) )
