@@ -128,6 +128,8 @@ class UVulkanRenderDevice : public UHardwareRenderDevice
 	VkPipelineLayout	SceneLayout;
 	VkShaderModule		SceneVert, SceneFrag;
 	TMap<DWORD,VkPipeline> ScenePipelines;
+	VkPipelineCache		PipelineCache;		// Kept in System/VulkanDrv.cache (PLAN.md M88).
+	TArray<BYTE>		PipelineIdentity;	// The driver's, which the file must have been made with.
 	VkPipelineLayout	PresentLayout;
 	VkShaderModule		PresentVert, PresentFrag;
 	VkPipeline			PresentPipeline;
@@ -213,6 +215,8 @@ class UVulkanRenderDevice : public UHardwareRenderDevice
 	void CreateFrameImages();
 	void DestroyFrameImages();
 	VkPipeline GetScenePipeline( DWORD Key );
+	void LoadPipelines();
+	void SavePipelines();
 	void CreatePresentPipeline();
 	VkShaderModule CreateShader( const uint32_t* Code, size_t Size );
 	VkDescriptorSet AllocateSet( VkImageView View, VkSampler Sampler, VkDescriptorPool& Pool );

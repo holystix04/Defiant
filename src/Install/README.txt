@@ -133,6 +133,12 @@ In [VulkanDrv.VulkanRenderDevice], which the game adds to DS9.ini, and in
       original didn't stop looks just as it did. With
       UseMultitexture=False the world's light stops at full, as before.
 
+The game keeps the graphics pipelines it has used in System/VulkanDrv.cache
+(System/D3D12Drv.cache with Direct3D 12) and makes them all as it starts,
+so that a new mix of effects doesn't make a frame stutter the first time
+it's seen. The file needs nothing from you: a new graphics driver makes the
+game set it aside and start another, and deleting it is safe.
+
 Brightness is the game's own setting (F11, or the menus); it no longer
 changes the whole desktop's gamma.
 

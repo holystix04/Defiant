@@ -465,6 +465,31 @@ struct FTraceScene
 };
 
 /*-----------------------------------------------------------------------------
+	Pipelines made ahead (PLAN.md M88).
+-----------------------------------------------------------------------------*/
+
+//
+// The file a device keeps its pipelines in, in System/: the pipeline keys
+// the game has used, which the device makes as it starts, and its API's
+// cache of them. A file made for other keys or another driver, or damaged,
+// is set aside (renamed to .old) and the device starts with none.
+//
+struct FPipelineFile
+{
+	DWORD			KeyVersion;		// What the device's keys mean: it changes this when they change.
+	TArray<BYTE>	Identity;		// The driver's, as the device knows it.
+	TArray<DWORD>	Keys;			// In the order they were first used.
+	TArray<BYTE>	Blob;			// The API's cache.
+
+	// Reads the file into Keys and Blob, for KeyVersion and Identity.
+	// Returns 0, with them empty, if there is none or it was set aside.
+	UBOOL Load( const TCHAR* Filename, const TCHAR* ApiName );
+
+	// Writes the file, through a temporary one renamed over it.
+	UBOOL Save( const TCHAR* Filename, const TCHAR* ApiName );
+};
+
+/*-----------------------------------------------------------------------------
 	UHardwareRenderDevice.
 -----------------------------------------------------------------------------*/
 
@@ -545,6 +570,12 @@ public:
 	DWORD			ShadowKind;			// SCENE_Shadows or SCENE_MeshShadows, which ShadowData is for.
 	UBOOL			OverbrightDraw;		// The vertices being drawn have light past full in Over (PLAN.md M82).
 
+	// Pipelines made ahead (PLAN.md M88): the keys of the pipelines the game
+	// has used, from the file and since, and whether any came since the file
+	// was written.
+	TArray<DWORD>	PipelineKeys;
+	UBOOL			NewPipelines;
+
 	// Constructors.
 	void StaticConstructor();
 
@@ -594,6 +625,7 @@ public:
 	void RetireTextures();
 	void ReleaseTextures();
 	static DWORD PipelineKey( const FHardwareStates& S, UBOOL Lines );
+	void NotePipeline( DWORD Key );
 
 	// UHardwareRenderDevice interface: the scene shadows are traced against
 	// (TraceScene.cpp).
@@ -631,6 +663,10 @@ public:
 	virtual QWORD TraceActorData( const FTraceActorShadows& Actor ) { return 0; }
 
 	// UHardwareRenderDevice interface: what each device does with its API.
+
+	// Writes the pipelines the device made to its file, if new ones were
+	// made since it was last written (PLAN.md M88).
+	virtual void SavePipelines() {}
 
 	// The API's name, for the log.
 	virtual const TCHAR* ApiName()=0;

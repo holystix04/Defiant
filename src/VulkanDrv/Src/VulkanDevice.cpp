@@ -556,7 +556,96 @@ UBOOL UVulkanRenderDevice::CreateDevice()
 		RayTracing = 0;
 	}
 
+	// The pipelines the game has used before, made now rather than when a
+	// frame first needs one.
+	PipelineIdentity.Empty();
+	PipelineIdentity.Add( 3*sizeof(DWORD) + VK_UUID_SIZE );
+	DWORD DriverIds[3] = { Props.vendorID, Props.deviceID, Props.driverVersion };
+	appMemcpy( &PipelineIdentity(0), DriverIds, sizeof(DriverIds) );
+	appMemcpy( &PipelineIdentity(sizeof(DriverIds)), Props.pipelineCacheUUID, VK_UUID_SIZE );
+	LoadPipelines();
+
 	return 1;
+	unguard;
+}
+
+/*-----------------------------------------------------------------------------
+	Pipelines made ahead (PLAN.md M88).
+-----------------------------------------------------------------------------*/
+
+// What the scene's pipeline keys mean (see GetScenePipeline): changed
+// whenever that changes, so that an old file is set aside.
+#define VULKAN_PIPELINE_KEYS	1
+
+static const TCHAR* VulkanPipelineFile = TEXT("VulkanDrv.cache");
+
+//
+// Makes the pipeline cache from the file, and from it, every pipeline the
+// file lists that this device draws with.
+//
+void UVulkanRenderDevice::LoadPipelines()
+{
+	guard(UVulkanRenderDevice::LoadPipelines);
+	FTime Start = appSeconds();
+	FPipelineFile File;
+	File.KeyVersion	= VULKAN_PIPELINE_KEYS;
+	File.Identity	= PipelineIdentity;
+	File.Load( VulkanPipelineFile, TEXT("Vulkan") );
+
+	VkPipelineCacheCreateInfo Info = { VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO };
+	Info.initialDataSize	= File.Blob.Num();
+	Info.pInitialData		= File.Blob.Num() ? &File.Blob(0) : NULL;
+	if( vkCreatePipelineCache( Device, &Info, NULL, &PipelineCache )!=VK_SUCCESS )
+	{
+		// The driver wouldn't take the data: start with none.
+		Info.initialDataSize	= 0;
+		Info.pInitialData		= NULL;
+		File.Keys.Empty();
+		if( !Check( vkCreatePipelineCache( Device, &Info, NULL, &PipelineCache ), TEXT("vkCreatePipelineCache") ) )
+			PipelineCache = VK_NULL_HANDLE;
+	}
+
+	// Pipelines that trace shadows need a device that traces; they stay on
+	// the list for when it does.
+	PipelineKeys = File.Keys;
+	INT Made = 0;
+	for( INT i=0; i<PipelineKeys.Num(); i++ )
+	{
+		if( (PipelineKeys(i) & PIPELINE_Traced) && !RayTracing )
+			continue;
+		GetScenePipeline( PipelineKeys(i) );
+		Made++;
+	}
+	NewPipelines = 0;
+	if( PipelineKeys.Num() )
+		debugf( NAME_Init, TEXT("Vulkan: made %i pipelines ahead in %.0f ms"), Made, (appSeconds()-Start)*1000.0 );
+	unguard;
+}
+
+//
+// Writes the pipeline cache and the keys to the file, if new pipelines were
+// made since it was read or last written.
+//
+void UVulkanRenderDevice::SavePipelines()
+{
+	guard(UVulkanRenderDevice::SavePipelines);
+	if( !Device || !PipelineCache || !NewPipelines )
+		return;
+	FPipelineFile File;
+	File.KeyVersion	= VULKAN_PIPELINE_KEYS;
+	File.Identity	= PipelineIdentity;
+	File.Keys		= PipelineKeys;
+	size_t Size = 0;
+	if( vkGetPipelineCacheData( Device, PipelineCache, &Size, NULL )==VK_SUCCESS && Size )
+	{
+		File.Blob.Add( (INT)Size );
+		if( vkGetPipelineCacheData( Device, PipelineCache, &Size, &File.Blob(0) )!=VK_SUCCESS )
+			File.Blob.Empty();
+		else
+			File.Blob.Remove( (INT)Size, File.Blob.Num()-(INT)Size );
+	}
+	if( File.Save( VulkanPipelineFile, TEXT("Vulkan") ) )
+		NewPipelines = 0;
 	unguard;
 }
 
@@ -569,6 +658,8 @@ void UVulkanRenderDevice::StopDevice()
 	if( Device )
 	{
 		WaitIdle();
+		if( !GIsCriticalError )
+			SavePipelines();
 		DestroyTracing();
 		ReleaseTextures();
 		DestroySwapchain();
@@ -583,6 +674,11 @@ void UVulkanRenderDevice::StopDevice()
 		if( PresentPipeline )
 			vkDestroyPipeline( Device, PresentPipeline, NULL );
 		PresentPipeline = VK_NULL_HANDLE;
+		if( PipelineCache )
+			vkDestroyPipelineCache( Device, PipelineCache, NULL );
+		PipelineCache = VK_NULL_HANDLE;
+		PipelineKeys.Empty();
+		NewPipelines = 0;
 		for( INT i=0; i<DescriptorPools.Num(); i++ )
 			vkDestroyDescriptorPool( Device, DescriptorPools(i), NULL );
 		DescriptorPools.Empty();
@@ -996,9 +1092,10 @@ VkPipeline UVulkanRenderDevice::GetScenePipeline( DWORD Key )
 	Info.pDynamicState			= &Dynamic;
 	Info.layout					= SceneLayout;
 	VkPipeline Pipeline = VK_NULL_HANDLE;
-	if( !Check( vkCreateGraphicsPipelines(Device, VK_NULL_HANDLE, 1, &Info, NULL, &Pipeline), TEXT("vkCreateGraphicsPipelines") ) )
+	if( !Check( vkCreateGraphicsPipelines(Device, PipelineCache, 1, &Info, NULL, &Pipeline), TEXT("vkCreateGraphicsPipelines") ) )
 		appErrorf( TEXT("Vulkan: can't make a pipeline") );
 	ScenePipelines.Set( Key, Pipeline );
+	NotePipeline( Key );
 	return Pipeline;
 	unguard;
 }
@@ -1055,7 +1152,7 @@ void UVulkanRenderDevice::CreatePresentPipeline()
 	Info.pColorBlendState		= &BlendState;
 	Info.pDynamicState			= &Dynamic;
 	Info.layout					= PresentLayout;
-	if( !Check( vkCreateGraphicsPipelines(Device, VK_NULL_HANDLE, 1, &Info, NULL, &PresentPipeline), TEXT("vkCreateGraphicsPipelines") ) )
+	if( !Check( vkCreateGraphicsPipelines(Device, PipelineCache, 1, &Info, NULL, &PresentPipeline), TEXT("vkCreateGraphicsPipelines") ) )
 		appErrorf( TEXT("Vulkan: can't make the pipeline that shows the frame") );
 	PresentPipelineFormat = SwapchainFormat;
 	unguard;

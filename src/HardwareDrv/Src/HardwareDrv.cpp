@@ -250,6 +250,103 @@ void UHardwareRenderDevice::ReleaseTextures()
 }
 
 /*-----------------------------------------------------------------------------
+	Pipelines made ahead (PLAN.md M88).
+-----------------------------------------------------------------------------*/
+
+// The file's header, before the identity, the keys and the blob.
+struct FPipelineFileHeader
+{
+	DWORD	Magic;
+	DWORD	FileVersion;	// Of this layout.
+	DWORD	KeyVersion;
+	DWORD	IdentitySize;
+	DWORD	NumKeys;
+	DWORD	BlobSize;
+	DWORD	Crc;			// Of what follows the header.
+};
+#define PIPELINE_FILE_MAGIC		0x43504644	// "DFPC"
+#define PIPELINE_FILE_VERSION	1
+
+UBOOL FPipelineFile::Load( const TCHAR* Filename, const TCHAR* ApiName )
+{
+	guard(FPipelineFile::Load);
+	Keys.Empty();
+	Blob.Empty();
+	TArray<BYTE> Data;
+	if( GFileManager->FileSize(Filename)<0 || !appLoadFileToArray( Data, Filename ) )
+		return 0;
+
+	// Whether it's ours, for these keys and this driver, and whole.
+	const TCHAR* Why = NULL;
+	FPipelineFileHeader H;
+	appMemzero( &H, sizeof(H) );
+	if( Data.Num()>=(INT)sizeof(H) )
+		appMemcpy( &H, &Data(0), sizeof(H) );
+	QWORD Size = sizeof(H) + (QWORD)H.IdentitySize + (QWORD)H.NumKeys*sizeof(DWORD) + H.BlobSize;
+	if( Data.Num()<(INT)sizeof(H) || H.Magic!=PIPELINE_FILE_MAGIC || H.FileVersion!=PIPELINE_FILE_VERSION )
+		Why = TEXT("not a pipeline file of this version");
+	else if( Size!=(QWORD)Data.Num() || appMemCrc(&Data(sizeof(H)), Data.Num()-sizeof(H))!=H.Crc )
+		Why = TEXT("damaged");
+	else if( H.KeyVersion!=KeyVersion )
+		Why = TEXT("made for other pipeline keys");
+	else if( H.IdentitySize!=(DWORD)Identity.Num() || (Identity.Num() && appMemcmp(&Data(sizeof(H)), &Identity(0), Identity.Num())!=0) )
+		Why = TEXT("made for another driver");
+	if( Why )
+	{
+		FString Old = FString(Filename) + TEXT(".old");
+		GFileManager->Move( *Old, Filename, 1 );
+		debugf( NAME_Init, TEXT("%s: %s is %s; set aside as %s"), ApiName, Filename, Why, *Old );
+		return 0;
+	}
+
+	const BYTE* At = &Data(sizeof(H)) + H.IdentitySize;
+	Keys.Add( H.NumKeys );
+	if( H.NumKeys )
+		appMemcpy( &Keys(0), At, H.NumKeys*sizeof(DWORD) );
+	At += H.NumKeys*sizeof(DWORD);
+	Blob.Add( H.BlobSize );
+	if( H.BlobSize )
+		appMemcpy( &Blob(0), At, H.BlobSize );
+	return 1;
+	unguard;
+}
+
+UBOOL FPipelineFile::Save( const TCHAR* Filename, const TCHAR* ApiName )
+{
+	guard(FPipelineFile::Save);
+	FPipelineFileHeader H;
+	H.Magic			= PIPELINE_FILE_MAGIC;
+	H.FileVersion	= PIPELINE_FILE_VERSION;
+	H.KeyVersion	= KeyVersion;
+	H.IdentitySize	= Identity.Num();
+	H.NumKeys		= Keys.Num();
+	H.BlobSize		= Blob.Num();
+	TArray<BYTE> Data( sizeof(H) + Identity.Num() + Keys.Num()*sizeof(DWORD) + Blob.Num() );
+	BYTE* At = &Data(sizeof(H));
+	if( Identity.Num() )
+		appMemcpy( At, &Identity(0), Identity.Num() );
+	At += Identity.Num();
+	if( Keys.Num() )
+		appMemcpy( At, &Keys(0), Keys.Num()*sizeof(DWORD) );
+	At += Keys.Num()*sizeof(DWORD);
+	if( Blob.Num() )
+		appMemcpy( At, &Blob(0), Blob.Num() );
+	H.Crc = appMemCrc( &Data(sizeof(H)), Data.Num()-sizeof(H) );
+	appMemcpy( &Data(0), &H, sizeof(H) );
+
+	FString Temp = FString(Filename) + TEXT(".tmp");
+	if( !appSaveArrayToFile( Data, *Temp ) || !GFileManager->Move( Filename, *Temp, 1 ) )
+	{
+		GFileManager->Delete( *Temp );
+		debugf( NAME_Warning, TEXT("%s: couldn't write %s"), ApiName, Filename );
+		return 0;
+	}
+	debugf( NAME_Log, TEXT("%s: wrote %i pipelines to %s (%i KB)"), ApiName, Keys.Num(), Filename, Data.Num()/1024 );
+	return 1;
+	unguard;
+}
+
+/*-----------------------------------------------------------------------------
 	Commands.
 -----------------------------------------------------------------------------*/
 
@@ -442,6 +539,19 @@ DWORD UHardwareRenderDevice::PipelineKey( const FHardwareStates& S, UBOOL Lines 
 	if( S.AlphaBlendEnable )
 		Key |= 2 | (S.SrcBlend<<2) | (S.DestBlend<<5);
 	return Key;
+}
+
+//
+// A pipeline was made for a key: it goes on the list the device makes
+// ahead next time, if it isn't there.
+//
+void UHardwareRenderDevice::NotePipeline( DWORD Key )
+{
+	if( PipelineKeys.FindItemIndex(Key)==INDEX_NONE )
+	{
+		PipelineKeys.AddItem( Key );
+		NewPipelines = 1;
+	}
 }
 
 //
