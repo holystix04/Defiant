@@ -298,6 +298,7 @@ UBOOL UD3D12RenderDevice::CreateDevice()
 	// this device draws without it.
 	if( RayTracedShadows || RayTracedAO || RayTracedSoftShadows )
 		debugf( NAME_Init, TEXT("Direct3D 12: no ray-traced shadows (only VulkanDrv traces them)") );
+	appStrcpy( NoRayTracing, TEXT("Only Vulkan traces rays: pick it as the render device.") );
 
 	// The descriptor heaps.
 	RtvSize		= Device->GetDescriptorHandleIncrementSize( D3D12_DESCRIPTOR_HEAP_TYPE_RTV );

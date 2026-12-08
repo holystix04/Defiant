@@ -696,11 +696,14 @@ M34 left the settings UI for after 1.0. Every setting since phase 7 lives only i
 - Settings the game reads each frame take effect at once.
 - Settings a device takes when it starts (such as `MultiSamples` and `UseVSync`) take effect when the overlay closes, by starting the same device again in place (`TryRenderDevice`).
 - A new render device restarts the game, as Change on the video options page does.
-- Each line says which of the three it is, and the PR settles each setting's.
+- Each line says which of the three it is. As settled in the PR:
+  - at once: `HorPlusFOV`, `MenusAt4By3`, `OptionsScale`, `MaxFrameRate`, `Metrics`, `RawMouse`, `UseGamepad` and reverb;
+  - when the device starts again: `UseVSync`, `MultiSamples`, `Anisotropy`, `SmoothMaskedEdges`, `UnclampedLightMaps` and the ray-tracing settings. Until then the ini has the new value and the device keeps the one it started with;
+  - when the game starts again: the render device.
 
-**Where it lives.** Engine draws and drives it: a C++ object of the client's, with no script class and no data a layout sees. Render draws it after `DrawMetrics`.
+**Where it lives.** Engine draws and drives it: a C++ object, `GSettingsOverlay` (`UnSettings.h`), beside `GFrameMetrics`, with no script class and no data a layout sees. Render draws it after `DrawMetrics`. A key bound to `Settings` opens it before the console sees the key, so it opens in the menus too. The hardware devices answer `GetRayTracing` with why they can't trace rays, for the greyed lines.
 
-**Tests.** The gates don't open it, and they run as before. The PR adds an `-opensettings` switch for a harness screenshot of each page, which our build records and the owner reviews by eye, as `shots-rt` is.
+**Tests.** The gates don't open it, and they run as before. The PR adds an `-opensettings=PAGE` switch for a harness screenshot of each page: `tools/screenshot_test --settings` takes M01_SiskoL1A's first camera with each page over it, against `harness/shots-settings/`, which our build records and the owner reviews by eye, as `shots-rt` is.
 
 #### PNG screenshots (M86)
 

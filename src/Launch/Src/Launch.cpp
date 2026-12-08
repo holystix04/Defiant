@@ -233,11 +233,14 @@ static UEngine* InitEngine()
 
 		// Keys the game leaves free get our commands, unless the player has
 		// bound them to something: F12 steps through the METRICS overlay's
-		// levels, and PrintScrn takes a screenshot as F9 does.
+		// levels, PrintScrn takes a screenshot as F9 does, and F7 and the
+		// gamepad's Back button open the settings overlay.
 		static const TCHAR* Bindings[][2] =
 		{
 			{ TEXT("F12"),		TEXT("Metrics") },
 			{ TEXT("PrintScrn"),TEXT("SShot") },
+			{ TEXT("F7"),		TEXT("Settings") },
+			{ TEXT("Joy7"),		TEXT("Settings") },
 		};
 		for( INT i=0; i<ARRAY_COUNT(Bindings); i++ )
 		{

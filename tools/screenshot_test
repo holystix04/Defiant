@@ -29,6 +29,10 @@ height) and keeps the list, so later runs use the same ones.
                                              the same cameras with light past the
                                              original's ceiling (PLAN.md M82), against
                                              harness/shots-unclamped/
+    tools/screenshot_test --settings [--record] [map]
+                                             each page of the settings overlay over the
+                                             map's first camera (PLAN.md M85, default
+                                             M01_SiskoL1A), against harness/shots-settings/
 
 References live in ~/.cache/defiant/harness/shots/<map>/ (cameras.txt and
 one PNG a camera, the frame as rendered; view/ has brightened copies to look
@@ -47,7 +51,10 @@ fails. --record --rt takes them, for maps that have cameras. --rt-full is
 RayTracedBounce at its default, 2, against harness/shots-rt-full/, which
 are taken and reviewed the same way. --unclamped runs with
 UnclampedLightMaps on (and no ray tracing), against harness/shots-unclamped/,
-taken and reviewed the same way too.
+taken and reviewed the same way too. --settings opens the settings overlay
+with -opensettings=PAGE, one run a page, and takes the map's first camera
+with each page over it, against harness/shots-settings/, taken and reviewed
+the same way as well.
 
 A camera fails when more than --max-fraction of its pixels differ by more
 than --threshold in any channel, compared brightened (the game is dark; see
@@ -101,6 +108,44 @@ def shoot(map_name: str, cameras: Path, out: Path, args) -> tuple[h.Result, list
     return result, pngs
 
 
+SETTINGS_PAGES = ("Display", "Graphics", "Controls", "Sound")
+SETTINGS_MAP = "M01_SiskoL1A"
+
+
+def shoot_settings(map_name: str, out: Path, args) -> tuple[h.Result, list[Path]]:
+    """Each page of the settings overlay over the map's first camera, as
+    <page>.png in out."""
+    first = next(line for line in (h.SHOTS / map_name / "cameras.txt").read_text().splitlines()
+                 if line.startswith("shot"))
+    out.mkdir(parents=True, exist_ok=True)
+    camera = out / "camera.txt"
+    camera.write_text(first + "\n")
+    total = h.Result(ok=True)
+    pngs = []
+    view = out / "view"
+    shutil.rmtree(view, ignore_errors=True)
+    for page in SETTINGS_PAGES:
+        for old in out.glob("*.bmp"):
+            old.unlink()
+        params = [f"HARNESSSHOTS={h.win(camera)}", f"HARNESSSHOTDIR={h.win(out)}", f"-opensettings={page}"]
+        result = h.run_game(map_name, params, visible=args.visible, timeout=args.timeout)
+        (out / f"{page}.log.txt").write_text("\n".join(result.log) + "\n")
+        total.failures += [f"{page}: {f}" for f in result.failures]
+        total.seconds = round(total.seconds + result.seconds, 1)
+        if not any(f"Settings: opened on {page}" in line for line in result.log):
+            total.failures.append(f"{page}: the overlay didn't open")
+        for bmp in sorted(out.glob("*.bmp")):
+            png = out / f"{page}.png"
+            image = h.read_bmp(bmp)
+            h.write_png(png, *image)
+            view.mkdir(exist_ok=True)
+            h.write_png(view / png.name, *h.lift(image))
+            bmp.unlink()
+            pngs.append(png)
+    total.ok = not total.failures
+    return total, pngs
+
+
 def traced_failures(result: h.Result, args) -> list[str]:
     """With --rt, a run whose device didn't trace shadows fails; with
     --unclamped, one whose device didn't light past the ceiling."""
@@ -116,6 +161,8 @@ def traced_failures(result: h.Result, args) -> list[str]:
 def rt_shots(args) -> Path:
     """The references of a run with settings of its own (--rt, --rt-full,
     --unclamped), which our own build takes."""
+    if args.settings:
+        return h.SHOTS_SETTINGS
     if args.unclamped:
         return h.SHOTS_UNCLAMPED
     return h.SHOTS_RT_FULL if args.rt_full else h.SHOTS_RT
@@ -132,7 +179,7 @@ def record(map_name: str, args) -> bool:
     for old in ref.glob("*.png"):
         old.unlink()
     new_cameras = not cameras.is_file()
-    result, pngs = shoot(map_name, cameras, ref, args)
+    result, pngs = shoot_settings(map_name, ref, args) if args.settings else shoot(map_name, cameras, ref, args)
     result.failures += traced_failures(result, args)
     if result.failures or not pngs:
         log(f"FAIL {map_name}: {'; '.join(result.failures) or 'no screenshots'}")
@@ -174,7 +221,7 @@ def compare(map_name: str, out_root: Path, args) -> bool:
     override = None if args.own else h.shots_override_dir()
     cameras = h.SHOTS / map_name / "cameras.txt"
     out = out_root / map_name
-    result, pngs = shoot(map_name, cameras, out, args)
+    result, pngs = shoot_settings(map_name, out, args) if args.settings else shoot(map_name, cameras, out, args)
     failures = list(result.failures) + traced_failures(result, args)
     refs = sorted(ref.glob("*.png"))
     if {p.name for p in pngs} != {p.name for p in refs}:
@@ -220,12 +267,18 @@ def main() -> None:
                     help="with ambient occlusion, soft shadows and bounce light as well, against harness/shots-rt-full/ (PLAN.md M79, M80)")
     ap.add_argument("--unclamped", action="store_true",
                     help="with light past the original's ceiling, against harness/shots-unclamped/ (PLAN.md M82)")
+    ap.add_argument("--settings", action="store_true",
+                    help="the settings overlay's pages, against harness/shots-settings/ (PLAN.md M85)")
     args = ap.parse_args()
     args.rt = args.rt or args.rt_full
     if args.rt and args.unclamped:
         sys.exit("error: --unclamped runs without ray tracing")
-    args.own = args.rt or args.unclamped
-    rt_flag = "--unclamped " if args.unclamped else "--rt-full " if args.rt_full else "--rt "
+    if args.settings and (args.rt or args.unclamped):
+        sys.exit("error: --settings runs with the settings as they are")
+    args.own = args.rt or args.unclamped or args.settings
+    rt_flag = "--settings " if args.settings else "--unclamped " if args.unclamped else "--rt-full " if args.rt_full else "--rt "
+    if args.settings and not args.maps:
+        args.maps = [SETTINGS_MAP]
 
     h.require_copy()
     if args.rebase_x64:

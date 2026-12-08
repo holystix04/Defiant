@@ -111,6 +111,9 @@ SHOTS_RT_FULL = ROOT / "shots-rt-full"
 # The cameras with light past the original's ceiling (PLAN.md M82).
 SHOTS_UNCLAMPED = ROOT / "shots-unclamped"
 
+# The settings overlay's pages over a map's first camera (PLAN.md M85).
+SHOTS_SETTINGS = ROOT / "shots-settings"
+
 # What the device logs when it traces shadows.
 RAY_TRACING_ON = "Vulkan: ray-traced shadows on"
 AO_ON = "Vulkan: ray-traced ambient occlusion on"

@@ -1676,6 +1676,7 @@ void UGameEngine::MousePosition( UViewport* Viewport, DWORD ClickFlags, FLOAT X,
 		Viewport->WindowsMouseX = X;
 		Viewport->WindowsMouseY = Y;
 	}
+	GSettingsOverlay.MousePosition( Viewport, X, Y );
 	unguard;
 }
 

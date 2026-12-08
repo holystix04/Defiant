@@ -130,6 +130,7 @@ UBOOL UHardwareRenderDevice::Init( UViewport* InViewport, INT NewX, INT NewY, IN
 	Window = ((UWindowsViewport*)Viewport)->Window;
 	RayTracing = 0;
 	AlphaToCoverage = 0;
+	appStrcpy( NoRayTracing, TEXT("The graphics card can't trace rays.") );
 	if( !StartDevice() )
 	{
 		StopDevice();
@@ -362,6 +363,13 @@ UBOOL UHardwareRenderDevice::Exec( const TCHAR* Cmd, FOutputDevice& Ar )
 	guard(UHardwareRenderDevice::Exec);
 	if( URenderDevice::Exec( Cmd, Ar ) )
 	{
+		return 1;
+	}
+	else if( ParseCommand(&Cmd,TEXT("GetRayTracing")) )
+	{
+		// For the settings overlay: why the device can't trace rays, or
+		// nothing if it can.
+		Ar.Log( NoRayTracing );
 		return 1;
 	}
 	else if( ParseCommand(&Cmd,TEXT("GetRes")) )

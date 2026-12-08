@@ -367,10 +367,15 @@ UBOOL UVulkanRenderDevice::CreateDevice()
 		debugf( NAME_Init, TEXT("Vulkan: masked edges smoothed") );
 
 	// Ray-traced shadows, if asked and the device can trace; if it can't,
-	// the frame is drawn without them.
+	// the frame is drawn without them. Whether it can, the settings overlay
+	// says.
+	const TCHAR* Missing = MissingForRayTracing( PhysicalDevice, QueueFamily );
+	if( Missing )
+		appSprintf( NoRayTracing, TEXT("The graphics card can't trace rays: it lacks %s."), Missing );
+	else
+		NoRayTracing[0] = 0;
 	if( RayTracedShadows )
 	{
-		const TCHAR* Missing = MissingForRayTracing( PhysicalDevice, QueueFamily );
 		RayTracing = Missing==NULL;
 		if( RayTracing )
 			debugf( NAME_Init, TEXT("Vulkan: ray-traced shadows on") );
@@ -499,6 +504,7 @@ UBOOL UVulkanRenderDevice::CreateDevice()
 	if( RayTracing && !CreateTraceSetLayout() )
 	{
 		debugf( NAME_Init, TEXT("Vulkan: no ray-traced shadows (what they draw with can't be made)") );
+		appStrcpy( NoRayTracing, TEXT("The graphics card couldn't make what ray tracing draws with.") );
 		RayTracing = 0;
 	}
 	VkDescriptorSetLayout SetLayouts[3] = { TextureSetLayout, TextureSetLayout, TraceSetLayout };

@@ -535,6 +535,7 @@ public:
 	UBOOL			SupportsBC;			// The device takes DXT1 textures as they are.
 	UBOOL			RayTracing;			// RayTracedShadows is on, and the device started with what tracing needs.
 	UBOOL			AlphaToCoverage;	// SmoothMaskedEdges is on, and the device started with more than one sample a pixel.
+	TCHAR			NoRayTracing[256];	// Why the device can't trace rays, or empty if it can (the settings overlay's GetRayTracing).
 
 	// Textures.
 	TMap<QWORD,FHardwareTexture*> Textures;
