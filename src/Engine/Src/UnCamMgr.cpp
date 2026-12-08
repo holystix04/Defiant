@@ -24,6 +24,7 @@ void UClient::PostEditChange()
 	Brightness = Clamp(Brightness,0.f,1.f);
 	MipFactor  = Clamp(MipFactor,-3.f,3.f);
 	MaxFrameRate = MaxFrameRate>0.f ? Max(MaxFrameRate,10.f) : 0.f;
+	Metrics    = Min<BYTE>( Metrics, METRICS_MAX-1 );
 	unguard;
 }
 
@@ -65,6 +66,12 @@ void UClient::StaticConstructor()
 	MaxFrameRate = 0.f;
 	new(GetClass(),TEXT("OptionsScale"),        RF_Public)UIntProperty  (CPP_PROPERTY(OptionsScale),        TEXT("Display"), CPF_Config );
 	OptionsScale = 0;
+	UEnum* MetricsLevels = new(GetClass(),TEXT("MetricsLevels"))UEnum( NULL );
+	new(MetricsLevels->Names)FName( TEXT("Off") );
+	new(MetricsLevels->Names)FName( TEXT("Normal") );
+	new(MetricsLevels->Names)FName( TEXT("High") );
+	new(GetClass(),TEXT("Metrics"),             RF_Public)UByteProperty (CPP_PROPERTY(Metrics),             TEXT("Display"), CPF_Config, MetricsLevels );
+	Metrics = METRICS_Off;
 
 	unguard;
 }
@@ -93,6 +100,28 @@ UBOOL UClient::Exec( const TCHAR* Cmd, FOutputDevice& Ar )
 		SaveConfig();
 		if( Viewports.Num() && Viewports(0)->Actor )
 			Viewports(0)->Actor->eventClientMessage( *FString::Printf(TEXT("Brightness level %i/10"), (INT)(Brightness*10.f+1.f)), NAME_None, 0 );
+		return 1;
+	}
+	else if( ParseCommand(&Cmd,TEXT("METRICS")) )
+	{
+		// METRICS alone steps through the levels; METRICS ON is Normal.
+		static const TCHAR* Names[METRICS_MAX] = { TEXT("Off"), TEXT("Normal"), TEXT("High") };
+		INT Level = INDEX_NONE;
+		if( *Cmd==0 )
+			Level = (Min<INT>(Metrics,METRICS_MAX-1)+1) % METRICS_MAX;
+		else if( ParseCommand(&Cmd,TEXT("ON")) )
+			Level = METRICS_Normal;
+		for( INT i=0; i<METRICS_MAX && Level==INDEX_NONE; i++ )
+			if( ParseCommand(&Cmd,Names[i]) )
+				Level = i;
+		if( Level==INDEX_NONE )
+		{
+			Ar.Logf( TEXT("Metrics: %s. METRICS [Off|Normal|High] sets them, METRICS alone steps through them"), Names[Min<INT>(Metrics,METRICS_MAX-1)] );
+			return 1;
+		}
+		Metrics = Level;
+		SaveConfig();
+		Ar.Logf( TEXT("Metrics: %s"), Names[Level] );
 		return 1;
 	}
 	else return 0;

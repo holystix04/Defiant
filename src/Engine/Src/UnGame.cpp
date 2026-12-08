@@ -226,6 +226,7 @@ void UGameEngine::Destroy()
 	if( GPendingLevel )
 		CancelPending();
 	GLevel = NULL;
+	GFrameMetrics.EndMap();
 	debugf( NAME_Exit, TEXT("Game engine shut down") );
 
 	Super::Destroy();
@@ -607,6 +608,7 @@ ULevel* UGameEngine::LoadMap( const FURL& URL, UPendingLevel* Pending, const TMa
 	guard(UGameEngine::LoadMap);
 	Error = TEXT("");
 	debugf( NAME_Log, TEXT("LoadMap: %s"), *URL.String() );
+	FTime LoadStart = appRealSeconds();
 	GInitRunaway();
 
 	// Remember how deep in the hub the current level is.
@@ -664,10 +666,14 @@ ULevel* UGameEngine::LoadMap( const FURL& URL, UPendingLevel* Pending, const TMa
 		// Stay where we are.
 		EndLoad();
 		Error = CatchError;
+		debugf( NAME_Log, TEXT("LoadMap: %s failed: %s"), *URL.Map, CatchError );
 		SetProgress( LocalizeError("UrlFailed",TEXT("Core")), CatchError, 6.f );
 		return NULL;
 	}
 	unguard;
+
+	// The frames on the old level go in the log.
+	GFrameMetrics.EndMap();
 
 	// The old level's console may want to know.
 	guard(NotifyLevelChange);
@@ -1168,6 +1174,8 @@ ULevel* UGameEngine::LoadMap( const FURL& URL, UPendingLevel* Pending, const TMa
 	unguard;
 
 	GMem.Purge();
+	debugf( NAME_Log, TEXT("LoadMap: %s took %.2f seconds"), GLevel->GetOuter()->GetName(), appRealSeconds()-LoadStart );
+	GFrameMetrics.BeginMap( GLevel->GetOuter()->GetName() );
 	return GLevel;
 	unguard;
 }
@@ -1266,6 +1274,8 @@ void UGameEngine::Draw( UViewport* Viewport, UBOOL Blit, BYTE* HitData, INT* Hit
 		Render->PostRender( Frame );
 		Viewport->Unlock( Blit );
 		Render->FinishMasterFrame();
+		if( Client->Viewports.Num() && Viewport==Client->Viewports(0) )
+			GFrameMetrics.Frame( appRealSeconds() );
 	}
 
 	// Load the textures after the first frame.

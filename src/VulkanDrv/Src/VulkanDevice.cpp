@@ -260,16 +260,28 @@ UBOOL UVulkanRenderDevice::CreateDevice()
 	INT BestScore = -1;
 	for( DWORD i=0; i<NumDevices; i++ )
 	{
+		// Each device is logged with why it can't be used, if it can't,
+		// for when the game picks another than the player expects.
 		VkPhysicalDeviceProperties Props;
 		vkGetPhysicalDeviceProperties( Devices(i), &Props );
+		FString DeviceName = FromUtf8( Props.deviceName );
+		const TCHAR* Type
+		=	Props.deviceType==VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU		? TEXT("discrete")
+		:	Props.deviceType==VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU	? TEXT("integrated")
+		:	Props.deviceType==VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU		? TEXT("virtual")
+		:	Props.deviceType==VK_PHYSICAL_DEVICE_TYPE_CPU				? TEXT("CPU")
+		:																  TEXT("other");
+		#define SKIP_DEVICE(Why) \
+			{ debugf( NAME_Init, TEXT("Vulkan: device %i, %s (%s, Vulkan %i.%i): %s"), i, *DeviceName, Type, \
+				VK_API_VERSION_MAJOR(Props.apiVersion), VK_API_VERSION_MINOR(Props.apiVersion), Why ); continue; }
 		if( Props.apiVersion<VK_API_VERSION_1_3 )
-			continue;
+			SKIP_DEVICE( TEXT("not Vulkan 1.3") )
 		VkPhysicalDeviceVulkan13Features Features13 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES };
 		VkPhysicalDeviceFeatures2 Features = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
 		Features.pNext = &Features13;
 		vkGetPhysicalDeviceFeatures2( Devices(i), &Features );
 		if( !Features13.dynamicRendering || !Features13.synchronization2 )
-			continue;
+			SKIP_DEVICE( TEXT("no dynamic rendering or synchronization2") )
 		Uint32 NumExts = 0;
 		vkEnumerateDeviceExtensionProperties( Devices(i), NULL, &NumExts, NULL );
 		TArray<VkExtensionProperties> Exts( NumExts );
@@ -279,12 +291,13 @@ UBOOL UVulkanRenderDevice::CreateDevice()
 		for( DWORD j=0; j<NumExts; j++ )
 			HasSwapchain |= strcmp( Exts(j).extensionName, VK_KHR_SWAPCHAIN_EXTENSION_NAME )==0;
 		if( !HasSwapchain )
-			continue;
+			SKIP_DEVICE( TEXT("no swapchain") )
 		Uint32 NumFamilies = 0;
 		vkGetPhysicalDeviceQueueFamilyProperties( Devices(i), &NumFamilies, NULL );
 		TArray<VkQueueFamilyProperties> Families( NumFamilies );
 		vkGetPhysicalDeviceQueueFamilyProperties( Devices(i), &NumFamilies, &Families(0) );
-		for( DWORD j=0; j<NumFamilies; j++ )
+		UBOOL CanDraw = 0;
+		for( DWORD j=0; j<NumFamilies && !CanDraw; j++ )
 		{
 			VkBool32 CanPresent = VK_FALSE;
 			vkGetPhysicalDeviceSurfaceSupportKHR( Devices(i), j, WindowSurface, &CanPresent );
@@ -297,25 +310,42 @@ UBOOL UVulkanRenderDevice::CreateDevice()
 				:																  2;
 				if( RayTracedShadows && !MissingForRayTracing(Devices(i), j) )
 					Score++;
+				debugf( NAME_Init, TEXT("Vulkan: device %i, %s (%s, Vulkan %i.%i): can draw, score %i"), i, *DeviceName, Type,
+					VK_API_VERSION_MAJOR(Props.apiVersion), VK_API_VERSION_MINOR(Props.apiVersion), Score );
 				if( Score>BestScore )
 				{
 					BestScore		= Score;
 					PhysicalDevice	= Devices(i);
 					QueueFamily		= j;
 				}
-				break;
+				CanDraw = 1;
 			}
 		}
+		if( !CanDraw )
+			SKIP_DEVICE( TEXT("can't draw on the window") )
+		#undef SKIP_DEVICE
 	}
 	if( BestScore<0 )
 	{
 		debugf( NAME_Init, TEXT("Vulkan: no device has Vulkan 1.3 and can draw on the window") );
 		return 0;
 	}
-	VkPhysicalDeviceProperties Props;
-	vkGetPhysicalDeviceProperties( PhysicalDevice, &Props );
-	debugf( NAME_Init, TEXT("Vulkan: %s, Vulkan %i.%i.%i"), FromUtf8(Props.deviceName),
-		VK_API_VERSION_MAJOR(Props.apiVersion), VK_API_VERSION_MINOR(Props.apiVersion), VK_API_VERSION_PATCH(Props.apiVersion) );
+	VkPhysicalDeviceVulkan12Properties Props12 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES };
+	VkPhysicalDeviceProperties2 Props2 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2 };
+	Props2.pNext = &Props12;
+	vkGetPhysicalDeviceProperties2( PhysicalDevice, &Props2 );
+	VkPhysicalDeviceProperties& Props = Props2.properties;
+	VkPhysicalDeviceMemoryProperties Memory;
+	vkGetPhysicalDeviceMemoryProperties( PhysicalDevice, &Memory );
+	QWORD VideoMemory = 0;
+	for( DWORD i=0; i<Memory.memoryHeapCount; i++ )
+		if( Memory.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT )
+			VideoMemory = Max<QWORD>( VideoMemory, Memory.memoryHeaps[i].size );
+	FString DriverName = FromUtf8( Props12.driverName );
+	FString DriverInfo = FromUtf8( Props12.driverInfo );
+	debugf( NAME_Init, TEXT("Vulkan: %s, Vulkan %i.%i.%i, driver %s %s, %i MB of device memory, vendor %04x device %04x"), FromUtf8(Props.deviceName),
+		VK_API_VERSION_MAJOR(Props.apiVersion), VK_API_VERSION_MINOR(Props.apiVersion), VK_API_VERSION_PATCH(Props.apiVersion),
+		*DriverName, *DriverInfo, (INT)(VideoMemory>>20), Props.vendorID, Props.deviceID );
 
 	// The device.
 	VkPhysicalDeviceFeatures Available;
@@ -741,7 +771,15 @@ UBOOL UVulkanRenderDevice::CreateSwapchain()
 	}
 	if( PresentPipelineFormat!=SwapchainFormat )
 		CreatePresentPipeline();
-	debugf( NAME_Init, TEXT("Vulkan: swapchain %ix%i, %i images"), Extent.width, Extent.height, Count );
+	const TCHAR* ModeName
+	=	Mode==VK_PRESENT_MODE_MAILBOX_KHR	? TEXT("mailbox")
+	:	Mode==VK_PRESENT_MODE_IMMEDIATE_KHR	? TEXT("immediate")
+	:										  TEXT("FIFO, waiting for the display");
+	const TCHAR* FormatName
+	=	Format.format==VK_FORMAT_B8G8R8A8_UNORM	? TEXT("B8G8R8A8")
+	:	Format.format==VK_FORMAT_R8G8B8A8_UNORM	? TEXT("R8G8B8A8")
+	:											  TEXT("another");
+	debugf( NAME_Init, TEXT("Vulkan: swapchain %ix%i, %i images, format %s (%i), present mode %s"), Extent.width, Extent.height, Count, FormatName, (INT)Format.format, ModeName );
 	return 1;
 	unguard;
 }

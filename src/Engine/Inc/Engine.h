@@ -71,6 +71,7 @@ ENGINE_API void CanvasWindowScale( class UCanvas* Canvas, class UConsole* Consol
 #include "UnEngine.h"			// Unreal engine.
 #include "UnGame.h"				// Unreal game engine.
 #include "UnCamera.h"			// Viewport subsystem.
+#include "UnMetrics.h"			// Frame times, for the METRICS overlay and the log.
 #include "C3DEngine.h"			// The C3D library's state objects.
 #include "UnMesh.h"				// Mesh objects.
 #include "UnActor.h"			// Actor inlines.

@@ -117,8 +117,8 @@ class ENGINE_API UCanvas : public UObject
         ProcessEvent(FindFunctionChecked(TEXT("Reset")),NULL);
     }
 
-private:
-	// Internal functions.
+	// Measures (STY_None) or prints text wrapped at the clip width, at a
+	// scale for WrappedScaledPrint; the METRICS overlay uses them too.
 	void VARARGS WrappedPrint( ERenderStyle Style, INT& XL, INT& YL, UFont* Font, UBOOL Center, const TCHAR* Text );
 	void VARARGS WrappedScaledPrint( ERenderStyle Style, INT& XL, INT& YL, UFont* Font, UBOOL Center, const TCHAR* Text, FLOAT Scale );
 };
@@ -409,6 +409,7 @@ class ENGINE_API UClient : public UObject
 	BITFIELD	MenusAt4By3;	// Wider than 4:3, the menus and the console keep to a 4:3 part in the middle.
 	FLOAT		MaxFrameRate;	// The most frames a second, or 0 for no limit.
 	INT			OptionsScale;	// The options dialog's scale, or 0 for the largest that fits.
+	BYTE		Metrics;		// What the METRICS overlay shows (EMetricsLevel).
 
 	// Constructors.
 	UClient();

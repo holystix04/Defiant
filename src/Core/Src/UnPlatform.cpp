@@ -497,9 +497,22 @@ static void CtrlCHandler( int Signal )
 	}
 }
 
+//
+// SDL's own messages, which are errors unless SDL_LOGGING asks for more, go
+// in the log too.
+//
+static void SDLCALL SDLLogOutput( void* User, int Category, SDL_LogPriority Priority, const char* Message )
+{
+	static const TCHAR* Priorities[] = { TEXT("?"), TEXT("trace"), TEXT("verbose"), TEXT("debug"), TEXT("info"), TEXT("warning"), TEXT("error"), TEXT("critical") };
+	TCHAR Text[1024];
+	appFromUtf8( Message ? Message : "", Text, ARRAY_COUNT(Text) );
+	debugf( NAME_Log, TEXT("SDL %s: %s"), Priorities[ Clamp( (INT)Priority, 0, (INT)ARRAY_COUNT(Priorities)-1 ) ], Text );
+}
+
 void appPlatformInit()
 {
 	guard(appPlatformInit);
+	SDL_SetLogOutputFunction( SDLLogOutput, NULL );
 
 	GSys = new USystem;
 	GSys->AddToRoot();
@@ -512,10 +525,12 @@ void appPlatformInit()
 	debugf( NAME_Init, TEXT("Computer: %s"), appComputerName() );
 	debugf( NAME_Init, TEXT("User: %s"), appUserName() );
 
-	// The memory, at most 2 GB as a 32-bit Windows program was told.
+	// The memory, at most 2 GB as a 32-bit Windows program was told; the
+	// log has the true amount as well.
 	INT MegaBytes = Clamp( SDL_GetSystemRAM(), 16, 2047 );
 	GPhysicalMemory = (DWORD)MegaBytes * 1024 * 1024;
 	debugf( NAME_Init, TEXT("Memory total: Phys=%iK"), MegaBytes*1024 );
+	debugf( NAME_Init, TEXT("Memory: %i MB in the system"), SDL_GetSystemRAM() );
 
 	// Build 338: machines with 65 MB or less (or -lowmem) run in low-memory mode.
 	if( GPhysicalMemory<=0x4100000 || ParseParam(appCmdLine(),TEXT("lowmem")) )
@@ -537,6 +552,7 @@ void appPlatformPreExit()
 
 void appPlatformExit()
 {
+	SDL_SetLogOutputFunction( SDL_GetDefaultLogOutputFunction(), NULL );
 }
 
 /*-----------------------------------------------------------------------------

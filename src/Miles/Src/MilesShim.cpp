@@ -569,6 +569,16 @@ INT AIL_quick_startup( INT UseDigital, INT UseMidi, DWORD Rate, INT Bits, INT Ch
 		return 0;
 	}
 	GAudioStarted = 1;
+
+	// What it plays on, for the log.
+	ma_device* Device = ma_engine_get_device( &GAudio );
+	if( Device )
+	{
+		TCHAR Name[256];
+		appFromUtf8( Device->playback.name, Name, ARRAY_COUNT(Name) );
+		debugf( NAME_Init, TEXT("Audio: %s through %s, %i Hz, %i channels"),
+			Name, ANSI_TO_TCHAR(ma_get_backend_name(Device->pContext->backend)), (INT)Device->sampleRate, (INT)Device->playback.channels );
+	}
 	return 1;
 }
 

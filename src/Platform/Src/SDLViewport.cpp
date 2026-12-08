@@ -749,6 +749,13 @@ UBOOL UWindowsViewport::ResizeViewport( DWORD NewBlitFlags, INT InNewX, INT InNe
 		Client->Engine->Audio->SetViewport( SavedViewport );
 	UpdateWindowFrame();
 
+	// What the game asked for, as it came out; the window's own changes,
+	// a drag of its edge, aren't logged.
+	if( Window && !(NewBlitFlags & BLIT_NoWindowChange) )
+		debugf( NAME_Log, TEXT("Viewport: %ix%i %s%s, pixel density %.2f"), SizeX, SizeY,
+			(BlitFlags & BLIT_Fullscreen) ? TEXT("full screen") : TEXT("windowed"),
+			AtDesktopSize ? TEXT(" at the desktop's size") : TEXT(""), PixelDensity() );
+
 	// Keep the size for the next time; the desktop's stays 0, to follow it.
 	if( RenDev && !GIsEditor && NewX && NewY )
 	{

@@ -670,6 +670,145 @@ void URender::ShowStat( FSceneNode* Frame, const TCHAR* Fmt, ... )
 }
 
 /*-----------------------------------------------------------------------------
+	The METRICS overlay.
+-----------------------------------------------------------------------------*/
+
+//
+// The overlay is a block of lines in the top right corner, in the small
+// font at a whole scale that grows with the frame (1 up to 800 lines, 2 at
+// 1080, 3 at 1440, 4 at 2160), each line with a shadow so that it reads
+// over any scene.
+//
+struct FMetricsLine
+{
+	TCHAR	Text[256];
+	FColor	Color;
+};
+
+static INT MetricsScale( UCanvas* Canvas )
+{
+	return Max( 1, appRound(Canvas->ClipY/540.f) );
+}
+
+static void DrawMetricsLines( UCanvas* Canvas, FMetricsLine* Lines, INT NumLines )
+{
+	UFont* Font  = Canvas->SmallFont;
+	if( !Font )
+		return;
+	INT    Scale = MetricsScale( Canvas );
+	FLOAT  SavedX = Canvas->CurX, SavedY = Canvas->CurY;
+	FColor SavedColor = Canvas->Color;
+
+	// The block is as wide as its widest line.
+	INT Width = 0, Height = 0;
+	for( INT i=0; i<NumLines; i++ )
+	{
+		INT XL=0, YL=0;
+		Canvas->CurX = Canvas->CurY = 0;
+		Canvas->WrappedPrint( STY_None, XL, YL, Font, 0, Lines[i].Text );
+		Width  = Max( Width, XL );
+		Height = Max( Height, YL );
+	}
+	FLOAT X = Max( 0.f, Canvas->ClipX - (Width + 4) * Scale );
+	FLOAT Y = 2 * Scale;
+	for( INT i=0; i<NumLines; i++ )
+	{
+		INT XL=0, YL=0;
+		Canvas->Color = FColor(0,0,0);
+		Canvas->CurX  = X + Scale;
+		Canvas->CurY  = Y + Scale;
+		Canvas->WrappedScaledPrint( STY_Normal, XL, YL, Font, 0, Lines[i].Text, Scale );
+		Canvas->Color = Lines[i].Color;
+		Canvas->CurX  = X;
+		Canvas->CurY  = Y;
+		Canvas->WrappedScaledPrint( STY_Normal, XL, YL, Font, 0, Lines[i].Text, Scale );
+		Y += Height * Scale;
+	}
+	Canvas->CurX  = SavedX;
+	Canvas->CurY  = SavedY;
+	Canvas->Color = SavedColor;
+}
+
+//
+// Green at 60 frames a second or more, yellow from 30, red below.
+//
+static FColor RateColor( FLOAT Fps )
+{
+	return Fps>=59.f ? FColor(96,255,96) : Fps>=29.f ? FColor(255,224,64) : FColor(255,80,64);
+}
+
+void URender::DrawMetrics( FSceneNode* Frame )
+{
+	guard(URender::DrawMetrics);
+	UViewport* Viewport = Frame->Viewport;
+	UClient*   Client   = Viewport->GetOuterUClient();
+	UCanvas*   Canvas   = Viewport->Canvas;
+	if( !Client || !Canvas || Client->Metrics==METRICS_Off || GHarness.Active || GIsEditor )
+		return;
+	const FFrameSummary& S = GFrameMetrics.Summary();
+	FMetricsLine Lines[12];
+	INT NumLines = 0;
+	FColor White(255,255,255);
+	#define METRICS_LINE(LineColor,...) \
+		{ Lines[NumLines].Color = LineColor; appSprintf( Lines[NumLines].Text, __VA_ARGS__ ); NumLines++; }
+
+	if( Client->Metrics==METRICS_Normal )
+	{
+		if( S.Frames )
+			METRICS_LINE( RateColor(S.Fps), TEXT("%.0f FPS"), S.Fps )
+		else
+			METRICS_LINE( White, TEXT("-- FPS") )
+	}
+	else
+	{
+		// The frames of the last half second.
+		METRICS_LINE( RateColor(S.Fps), TEXT("FPS %.1f   1%% low %.1f"), S.Fps, S.LowFps )
+		METRICS_LINE( White, TEXT("Frame %.2f ms   min %.2f   max %.2f"), S.AvgMs, S.MinMs, S.MaxMs )
+
+		// Where the last frame's time went: the game's tick, the scene
+		// up to here, and the rest of the frame (sound, waiting for the
+		// display and the frame-rate limit).
+		ULevel* Level = Frame->Level;
+		FLOAT GameMs  = Engine->GameCycles * GSecondsPerCycle * 1000.0;
+		FLOAT DrawMs  = (appSeconds() - StartTime) * 1000.0;
+		METRICS_LINE( White, TEXT("Game %.2f ms (actors %.2f, audio %.2f)   Draw %.2f ms"),
+			GameMs,
+			Level ? Level->ActorTickCycles * GSecondsPerCycle * 1000.0 : 0.0,
+			Level ? Level->AudioTickCycles * GSecondsPerCycle * 1000.0 : 0.0,
+			DrawMs )
+
+		// What the renderer drew.
+		METRICS_LINE( White, TEXT("Nodes %i   polys %i   zones %i/%i"), NodesDraw, PolysDraw, GStat.VisibleZones, GStat.NumZones )
+		METRICS_LINE( White, TEXT("Meshes %i (%i tris)   sprites %i   dynamic lights %i   actors %i"),
+			GStat.MeshCount, GStat.MeshPolyCount, GStat.NumSprites, GStat.DynLightActors, GStat.NumActors )
+
+		// What the device drew, and with what; what it traced goes on a
+		// line of its own.
+		TCHAR DeviceStats[1024] = TEXT("");
+		Viewport->RenDev->GetStats( DeviceStats );
+		TCHAR* Traced = appStrstr( DeviceStats, TEXT(" traced: ") );
+		if( Traced )
+			*Traced++ = 0;
+		if( appStrlen(DeviceStats)>200 )
+			DeviceStats[200] = 0;
+		METRICS_LINE( White, TEXT("%s"), DeviceStats )
+		if( Traced )
+		{
+			if( appStrlen(Traced)>200 )
+				Traced[200] = 0;
+			METRICS_LINE( White, TEXT("%s"), Traced )
+		}
+		METRICS_LINE( White, TEXT("%s %ix%i   memory %.1f MB"),
+			Viewport->RenDev->GetClass()->GetName(),
+			Viewport->SizeX, Viewport->SizeY,
+			GMalloc->GetCurrentUsed() / (1024.f*1024.f) )
+	}
+	#undef METRICS_LINE
+	DrawMetricsLines( Canvas, Lines, NumLines );
+	unguard;
+}
+
+/*-----------------------------------------------------------------------------
 	Before and after a frame.
 -----------------------------------------------------------------------------*/
 
@@ -712,6 +851,9 @@ void URender::PostRender( FSceneNode* Frame )
 	// The statistics, unless the view is a wireframe or a map.
 	if( Frame->Viewport->Actor->RendMap==REN_Polys || Frame->Viewport->Actor->RendMap==REN_PolyCuts || Frame->Viewport->Actor->RendMap==REN_DynLight || Frame->Viewport->Actor->RendMap==REN_PlainTex )
 		DrawStats( Frame );
+
+	// The METRICS overlay, over everything else.
+	DrawMetrics( Frame );
 
 	unguard;
 }

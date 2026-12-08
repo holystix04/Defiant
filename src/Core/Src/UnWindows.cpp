@@ -76,7 +76,8 @@ CORE_API const TCHAR* appUserName()
 	Starting up.
 -----------------------------------------------------------------------------*/
 
-// Logs the version of Windows.
+// Logs the version of Windows, and Wine's if it runs on Wine, and the
+// processor's name.
 void appPlatformPreInit()
 {
 	guard(appPlatformPreInit);
@@ -84,12 +85,39 @@ void appPlatformPreInit()
 	Version.dwOSVersionInfoSize = sizeof(Version);
 #pragma warning(suppress : 4996)
 	GetVersionExA( &Version );
+
+	// GetVersionEx gives a program without a manifest that names Windows
+	// 10 the version of Windows 8 (6.2, build 9200); ntdll's RtlGetVersion
+	// gives the true one.
+	typedef LONG (WINAPI* FRtlGetVersion)( OSVERSIONINFOW* );
+	HMODULE Ntdll = GetModuleHandleA( "ntdll.dll" );
+	FRtlGetVersion RtlGetVersion = Ntdll ? (FRtlGetVersion)(void*)GetProcAddress( Ntdll, "RtlGetVersion" ) : NULL;
+	OSVERSIONINFOW True;
+	True.dwOSVersionInfoSize = sizeof(True);
+	if( RtlGetVersion && RtlGetVersion( &True )==0 )
+	{
+		Version.dwMajorVersion	= True.dwMajorVersion;
+		Version.dwMinorVersion	= True.dwMinorVersion;
+		Version.dwBuildNumber	= True.dwBuildNumber;
+	}
 	if( Version.dwPlatformId==VER_PLATFORM_WIN32_NT )
 	{
 		debugf( NAME_Init, TEXT("Detected: Microsoft Windows NT %u.%u (Build: %u)"), Version.dwMajorVersion, Version.dwMinorVersion, Version.dwBuildNumber );
 		GUnicodeOS = 1;
 	}
 	else debugf( NAME_Init, TEXT("Detected: Windows %u.%u (Build: %u)"), Version.dwMajorVersion, Version.dwMinorVersion, Version.dwBuildNumber );
+
+	// Wine says so through an export of its ntdll.
+	typedef const char* (CDECL* FWineGetVersion)();
+	FWineGetVersion WineGetVersion = Ntdll ? (FWineGetVersion)(void*)GetProcAddress( Ntdll, "wine_get_version" ) : NULL;
+	if( WineGetVersion )
+		debugf( NAME_Init, TEXT("Detected: Wine %s"), WineGetVersion() );
+
+	// The processor, as Windows names it.
+	char Cpu[256];
+	DWORD Size = sizeof(Cpu);
+	if( RegGetValueA( HKEY_LOCAL_MACHINE, "HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0", "ProcessorNameString", RRF_RT_REG_SZ, NULL, Cpu, &Size )==ERROR_SUCCESS )
+		debugf( NAME_Init, TEXT("CPU: %s"), Cpu );
 	unguard;
 }
 
