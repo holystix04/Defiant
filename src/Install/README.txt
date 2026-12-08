@@ -105,6 +105,11 @@ In [VulkanDrv.VulkanRenderDevice], which the game adds to DS9.ini, and in
       Smoother edges: 2, 4 or 8 samples a pixel. 1 draws as the original.
   Anisotropy=1
       Sharper textures at a slant: up to 16. 1 filters as the original.
+  SmoothMaskedEdges=True
+      With MultiSamples above 1, smooths the edges that see-through
+      textures cut inside a surface (grates, railings, foliage) as well,
+      keeping their shapes. With MultiSamples=1 it does nothing; False cuts
+      them as the original did.
   RayTracedShadows=False
       True adds shadows traced on the graphics card to the original
       lighting: actors and movers cast them, grates cast them through

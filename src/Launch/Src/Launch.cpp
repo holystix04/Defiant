@@ -211,6 +211,7 @@ static UEngine* InitEngine()
 			{ TEXT("VulkanDrv.VulkanRenderDevice"),	TEXT("RayTracedSoftShadows"),TEXT("False") },
 			{ TEXT("VulkanDrv.VulkanRenderDevice"),	TEXT("RayTracedBounce"),TEXT("2") },
 			{ TEXT("VulkanDrv.VulkanRenderDevice"),	TEXT("UnclampedLightMaps"),TEXT("False") },
+			{ TEXT("VulkanDrv.VulkanRenderDevice"),	TEXT("SmoothMaskedEdges"),TEXT("True") },
 #if _WIN32
 			{ TEXT("D3D12Drv.D3D12RenderDevice"),	TEXT("UseVSync"),		TEXT("False") },
 			{ TEXT("D3D12Drv.D3D12RenderDevice"),	TEXT("MultiSamples"),	TEXT("1") },
@@ -220,6 +221,7 @@ static UEngine* InitEngine()
 			{ TEXT("D3D12Drv.D3D12RenderDevice"),	TEXT("RayTracedSoftShadows"),TEXT("False") },
 			{ TEXT("D3D12Drv.D3D12RenderDevice"),	TEXT("RayTracedBounce"),TEXT("2") },
 			{ TEXT("D3D12Drv.D3D12RenderDevice"),	TEXT("UnclampedLightMaps"),TEXT("False") },
+			{ TEXT("D3D12Drv.D3D12RenderDevice"),	TEXT("SmoothMaskedEdges"),TEXT("True") },
 #endif
 		};
 		for( INT i=0; i<ARRAY_COUNT(Settings); i++ )

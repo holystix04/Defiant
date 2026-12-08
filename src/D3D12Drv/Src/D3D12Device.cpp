@@ -287,6 +287,9 @@ UBOOL UD3D12RenderDevice::CreateDevice()
 	MaxAnisotropy = Anisotropy>1 ? Min( Anisotropy, D3D12_MAX_MAXANISOTROPY ) : 0;
 	if( Samples!=1 || MaxAnisotropy )
 		debugf( NAME_Init, TEXT("Direct3D 12: %i samples a pixel, anisotropic filtering %ix"), Samples, MaxAnisotropy );
+	AlphaToCoverage = SmoothMaskedEdges && Samples>1;
+	if( AlphaToCoverage )
+		debugf( NAME_Init, TEXT("Direct3D 12: masked edges smoothed") );
 
 	// Compressed textures: every feature level 11.0 device takes BC1.
 	SupportsBC = 1;
@@ -393,7 +396,7 @@ UBOOL UD3D12RenderDevice::CreateDevice()
 // What the scene's pipeline keys mean (see ApplyState and
 // GetScenePipeline): changed whenever that changes, so that an old file is
 // set aside.
-#define D3D12_PIPELINE_KEYS		1
+#define D3D12_PIPELINE_KEYS		2
 
 static const TCHAR* D3D12PipelineFile = TEXT("D3D12Drv.cache");
 
@@ -437,11 +440,19 @@ void UD3D12RenderDevice::LoadPipelines()
 	}
 
 	PipelineKeys = File.Keys;
+	// Pipelines with alpha to coverage need multisampling; they stay on the
+	// list for when the device has it.
+	INT Made = 0;
 	for( INT i=0; i<PipelineKeys.Num(); i++ )
+	{
+		if( (PipelineKeys(i) & PIPELINE_AlphaToCoverage) && !AlphaToCoverage )
+			continue;
 		GetScenePipeline( PipelineKeys(i) );
+		Made++;
+	}
 	NewPipelines = 0;
 	if( PipelineKeys.Num() )
-		debugf( NAME_Init, TEXT("Direct3D 12: made %i pipelines ahead in %.0f ms"), PipelineKeys.Num(), (appSeconds()-Start)*1000.0 );
+		debugf( NAME_Init, TEXT("Direct3D 12: made %i pipelines ahead in %.0f ms"), Made, (appSeconds()-Start)*1000.0 );
 	unguard;
 }
 
@@ -855,9 +866,9 @@ ID3D12PipelineState* UD3D12RenderDevice::GetScenePipeline( DWORD Key )
 	UBOOL Blend		= (Key>>1) & 1;
 	INT Src			= (Key>>2) & 7;
 	INT Dest		= (Key>>5) & 7;
-	UBOOL ZWrite	= (Key>>8) & 1;
-	INT ZFunc		= (Key>>9) & 7;
-	INT ZBias		= (Key>>12) & 31;
+	UBOOL ZWrite	= (Key>>16) & 1;
+	INT ZFunc		= (Key>>17) & 7;
+	INT ZBias		= (Key>>20) & 31;
 
 	static const D3D12_INPUT_ELEMENT_DESC Elements[] =
 	{
@@ -883,6 +894,7 @@ ID3D12PipelineState* UD3D12RenderDevice::GetScenePipeline( DWORD Key )
 	Target.LogicOp					= D3D12_LOGIC_OP_NOOP;
 	Target.RenderTargetWriteMask	= D3D12_COLOR_WRITE_ENABLE_ALL;
 	Desc.SampleMask					= UINT_MAX;
+	Desc.BlendState.AlphaToCoverageEnable = (Key & PIPELINE_AlphaToCoverage) ? TRUE : FALSE;
 
 	// As the reference device took Direct3D 7's ZBIAS: as both the constant
 	// and the slope of a polygon offset.

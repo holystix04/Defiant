@@ -138,11 +138,16 @@ enum ESceneFlags
 	SCENE_HalfLight0		= 1024,	// Stage 0's texture is a light or fog map with half its light, to go past full (PLAN.md M82).
 	SCENE_HalfLight1		= 2048,	// Stage 1's is.
 	SCENE_Overbright		= 4096,	// The vertices' Over adds to the diffuse color (PLAN.md M82).
+	SCENE_AlphaToCoverage	= 8192,	// With SCENE_AlphaTest, the alpha is sharpened into coverage rather than tested (PLAN.md M87).
 };
 
 // A pipeline key's bit (see UHardwareRenderDevice::PipelineKey) for the
 // draws that trace shadows, whose shader traces rays (PLAN.md M78).
 #define PIPELINE_Traced		0x100
+
+// A pipeline key's bit for alpha-tested draws that don't blend, with
+// SmoothMaskedEdges: alpha to coverage (PLAN.md M87).
+#define PIPELINE_AlphaToCoverage	0x200
 
 //
 // The scene shaders' constants (VulkanDrv's Scene.glsl, D3D12Drv's
@@ -516,6 +521,7 @@ public:
 	BITFIELD		RayTracedSoftShadows;	// With them, soft shadows: each light a small sphere (PLAN.md M79).
 	FLOAT			RayTracedBounce;	// With them, bounce light given back where the shadows darken, this strong; 0 for none (PLAN.md M80).
 	BITFIELD		UnclampedLightMaps;	// Light maps and meshes lit past the original's ceiling, up to twice it (PLAN.md M82).
+	BITFIELD		SmoothMaskedEdges;	// With multisampling, masked textures' edges smoothed by alpha to coverage (PLAN.md M87).
 
 	// The window.
 	SDL_Window*		Window;
@@ -528,6 +534,7 @@ public:
 	UBOOL			Uploading;			// Texture uploads are being recorded, for before the frame's drawing.
 	UBOOL			SupportsBC;			// The device takes DXT1 textures as they are.
 	UBOOL			RayTracing;			// RayTracedShadows is on, and the device started with what tracing needs.
+	UBOOL			AlphaToCoverage;	// SmoothMaskedEdges is on, and the device started with more than one sample a pixel.
 
 	// Textures.
 	TMap<QWORD,FHardwareTexture*> Textures;

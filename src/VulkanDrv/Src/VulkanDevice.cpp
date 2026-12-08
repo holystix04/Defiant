@@ -362,6 +362,9 @@ UBOOL UVulkanRenderDevice::CreateDevice()
 	MaxAnisotropy = Available.samplerAnisotropy && Anisotropy>1 ? Min( (FLOAT)Anisotropy, Props.limits.maxSamplerAnisotropy ) : 0.f;
 	if( Samples!=VK_SAMPLE_COUNT_1_BIT || MaxAnisotropy>0.f )
 		debugf( NAME_Init, TEXT("Vulkan: %i samples a pixel, anisotropic filtering %ix"), (INT)Samples, (INT)MaxAnisotropy );
+	AlphaToCoverage = SmoothMaskedEdges && Samples!=VK_SAMPLE_COUNT_1_BIT;
+	if( AlphaToCoverage )
+		debugf( NAME_Init, TEXT("Vulkan: masked edges smoothed") );
 
 	// Ray-traced shadows, if asked and the device can trace; if it can't,
 	// the frame is drawn without them.
@@ -605,13 +608,16 @@ void UVulkanRenderDevice::LoadPipelines()
 			PipelineCache = VK_NULL_HANDLE;
 	}
 
-	// Pipelines that trace shadows need a device that traces; they stay on
-	// the list for when it does.
+	// Pipelines that trace shadows need a device that traces, and those with
+	// alpha to coverage multisampling; they stay on the list for when the
+	// device has them.
 	PipelineKeys = File.Keys;
 	INT Made = 0;
 	for( INT i=0; i<PipelineKeys.Num(); i++ )
 	{
 		if( (PipelineKeys(i) & PIPELINE_Traced) && !RayTracing )
+			continue;
+		if( (PipelineKeys(i) & PIPELINE_AlphaToCoverage) && !AlphaToCoverage )
 			continue;
 		GetScenePipeline( PipelineKeys(i) );
 		Made++;
@@ -1042,6 +1048,7 @@ VkPipeline UVulkanRenderDevice::GetScenePipeline( DWORD Key )
 
 	VkPipelineMultisampleStateCreateInfo Multisample = { VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO };
 	Multisample.rasterizationSamples = Samples;
+	Multisample.alphaToCoverageEnable = (Key & PIPELINE_AlphaToCoverage) ? VK_TRUE : VK_FALSE;
 
 	VkPipelineDepthStencilStateCreateInfo DepthStencil = { VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO };
 	DepthStencil.depthTestEnable = VK_TRUE;

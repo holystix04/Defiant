@@ -61,6 +61,7 @@ void UHardwareRenderDevice::StaticConstructor()
 	new(GetClass(),TEXT("RayTracedSoftShadows"),RF_Public)UBoolProperty( CPP_PROPERTY(RayTracedSoftShadows), TEXT("Options"), CPF_Config );
 	new(GetClass(),TEXT("RayTracedBounce"),	RF_Public)UFloatProperty( CPP_PROPERTY(RayTracedBounce), TEXT("Options"), CPF_Config );
 	new(GetClass(),TEXT("UnclampedLightMaps"),RF_Public)UBoolProperty( CPP_PROPERTY(UnclampedLightMaps), TEXT("Options"), CPF_Config );
+	new(GetClass(),TEXT("SmoothMaskedEdges"),RF_Public)UBoolProperty( CPP_PROPERTY(SmoothMaskedEdges), TEXT("Options"), CPF_Config );
 
 	// Until the ini says otherwise, the Direct3D device's settings in the
 	// retail DS9.ini. Its flips waited for the display's refresh; VSync is
@@ -88,6 +89,11 @@ void UHardwareRenderDevice::StaticConstructor()
 
 	// Light stops where the original's did (PLAN.md M82).
 	UnclampedLightMaps	= 0;
+
+	// Masked textures' edges are smoothed when there is multisampling to
+	// smooth them with; without it, they are cut as the original cut them
+	// (PLAN.md M87).
+	SmoothMaskedEdges	= 1;
 
 	VolumetricLighting	= 1;
 	ShinySurfaces		= 1;
@@ -123,6 +129,7 @@ UBOOL UHardwareRenderDevice::Init( UViewport* InViewport, INT NewX, INT NewY, IN
 	}
 	Window = ((UWindowsViewport*)Viewport)->Window;
 	RayTracing = 0;
+	AlphaToCoverage = 0;
 	if( !StartDevice() )
 	{
 		StopDevice();
@@ -597,6 +604,14 @@ void UHardwareRenderDevice::CommitState( UBOOL Lines )
 		Flags |= SCENE_Specular;
 	if( States.AlphaTestEnable )
 		Flags |= SCENE_AlphaTest;
+
+	// Smooth masked edges (PLAN.md M87): an alpha-tested draw that doesn't
+	// blend turns its alpha into coverage, with multisampling.
+	if( States.AlphaTestEnable && !States.AlphaBlendEnable && AlphaToCoverage && !Lines )
+	{
+		S.PipelineKey |= PIPELINE_AlphaToCoverage;
+		Flags |= SCENE_AlphaToCoverage;
+	}
 	if( States.FogEnable )
 	{
 		Flags |= SCENE_Fog;
