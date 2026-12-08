@@ -4,6 +4,7 @@
 
 #include "EnginePrivate.h"
 #include "UnNet.h"
+#include "UnRender.h"
 
 /*-----------------------------------------------------------------------------
 	ULevelBase.
@@ -264,6 +265,11 @@ void ULevel::Destroy()
 		delete BrushTracker;
 		BrushTracker = NULL;
 	}
+
+	// A device that traces shadows lets go of what it took from the level,
+	// which the next level may load in the same place.
+	for( TObjectIterator<URenderDevice> It; It; ++It )
+		It->TraceLevelGone( this );
 
 	Super::Destroy();
 	unguard;

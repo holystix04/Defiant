@@ -84,6 +84,119 @@ VkShaderModule UVulkanRenderDevice::CreateShader( const uint32_t* Code, size_t S
 }
 
 /*-----------------------------------------------------------------------------
+	Ray tracing (PLAN.md M78).
+-----------------------------------------------------------------------------*/
+
+// The device extensions ray-traced shadows need: acceleration structures
+// and the shaders' inline ray queries. Acceleration structures need
+// deferred host operations to be enabled too, though they aren't used.
+static const char* RayTracingExtensions[] =
+{
+	VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME,
+	VK_KHR_RAY_QUERY_EXTENSION_NAME,
+	VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME,
+};
+
+//
+// The features ray-traced shadows need, in the structures that ask for them
+// (Vulkan12 chained to the others): buffers by device address, which
+// acceleration structures are built from, and descriptor indexing, by
+// which a shader picks a mesh's buffers or a texture from an array.
+// Ask fills them in to ask the device for them; to see what a device has,
+// they are left blank and passed to vkGetPhysicalDeviceFeatures2.
+//
+struct FRayTracingFeatures
+{
+	VkPhysicalDeviceVulkan12Features					Vulkan12;
+	VkPhysicalDeviceAccelerationStructureFeaturesKHR	AccelerationStructure;
+	VkPhysicalDeviceRayQueryFeaturesKHR					RayQuery;
+
+	FRayTracingFeatures()
+	{
+		Vulkan12				= { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES };
+		AccelerationStructure	= { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR };
+		RayQuery				= { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR };
+		Vulkan12.pNext				= &AccelerationStructure;
+		AccelerationStructure.pNext	= &RayQuery;
+	}
+	void* Chain( void* Next )
+	{
+		RayQuery.pNext = Next;
+		return &Vulkan12;
+	}
+	void Ask()
+	{
+		Vulkan12.bufferDeviceAddress						= VK_TRUE;
+		Vulkan12.descriptorIndexing							= VK_TRUE;
+		Vulkan12.runtimeDescriptorArray						= VK_TRUE;
+		Vulkan12.shaderSampledImageArrayNonUniformIndexing	= VK_TRUE;
+		Vulkan12.descriptorBindingPartiallyBound			= VK_TRUE;
+		Vulkan12.descriptorBindingVariableDescriptorCount	= VK_TRUE;
+		AccelerationStructure.accelerationStructure			= VK_TRUE;
+		RayQuery.rayQuery									= VK_TRUE;
+	}
+
+	// The first feature that Asked has and Have doesn't, or NULL.
+	static const TCHAR* Missing( const FRayTracingFeatures& Have )
+	{
+		FRayTracingFeatures Asked;
+		Asked.Ask();
+		#define FEATURE(Struct,Name) if( Asked.Struct.Name && !Have.Struct.Name ) return TEXT(#Name);
+		FEATURE(Vulkan12,bufferDeviceAddress)
+		FEATURE(Vulkan12,descriptorIndexing)
+		FEATURE(Vulkan12,runtimeDescriptorArray)
+		FEATURE(Vulkan12,shaderSampledImageArrayNonUniformIndexing)
+		FEATURE(Vulkan12,descriptorBindingPartiallyBound)
+		FEATURE(Vulkan12,descriptorBindingVariableDescriptorCount)
+		FEATURE(AccelerationStructure,accelerationStructure)
+		FEATURE(RayQuery,rayQuery)
+		#undef FEATURE
+		return NULL;
+	}
+};
+
+//
+// What a device, drawing with the queue family Family, lacks of what
+// ray-traced shadows need: the first extension or feature missing, or NULL
+// if it has them all.
+//
+static const TCHAR* MissingForRayTracing( VkPhysicalDevice Device, DWORD Family )
+{
+	Uint32 NumExts = 0;
+	vkEnumerateDeviceExtensionProperties( Device, NULL, &NumExts, NULL );
+	TArray<VkExtensionProperties> Exts( NumExts );
+	if( NumExts )
+		vkEnumerateDeviceExtensionProperties( Device, NULL, &NumExts, &Exts(0) );
+	for( INT i=0; i<ARRAY_COUNT(RayTracingExtensions); i++ )
+	{
+		UBOOL Has = 0;
+		for( DWORD j=0; j<NumExts && !Has; j++ )
+			Has = strcmp( Exts(j).extensionName, RayTracingExtensions[i] )==0;
+		if( !Has )
+		{
+			static TCHAR Name[VK_MAX_EXTENSION_NAME_SIZE];
+			return appFromUtf8( RayTracingExtensions[i], Name, ARRAY_COUNT(Name) );
+		}
+	}
+	FRayTracingFeatures Have;
+	VkPhysicalDeviceFeatures2 Features = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
+	Features.pNext = Have.Chain( NULL );
+	vkGetPhysicalDeviceFeatures2( Device, &Features );
+	if( const TCHAR* Feature = FRayTracingFeatures::Missing(Have) )
+		return Feature;
+
+	// Acceleration structures are built on the queue that draws, which must
+	// take compute work for it.
+	Uint32 NumFamilies = 0;
+	vkGetPhysicalDeviceQueueFamilyProperties( Device, &NumFamilies, NULL );
+	TArray<VkQueueFamilyProperties> Families( NumFamilies );
+	vkGetPhysicalDeviceQueueFamilyProperties( Device, &NumFamilies, &Families(0) );
+	if( Family>=NumFamilies || !(Families(Family).queueFlags & VK_QUEUE_COMPUTE_BIT) )
+		return TEXT("a queue that draws and computes");
+	return NULL;
+}
+
+/*-----------------------------------------------------------------------------
 	The instance and the device.
 -----------------------------------------------------------------------------*/
 
@@ -138,7 +251,8 @@ UBOOL UVulkanRenderDevice::CreateDevice()
 
 	// The device: one with Vulkan 1.3's dynamic rendering and
 	// synchronization2, a queue that draws and shows on the window, and a
-	// swapchain; a discrete one over an integrated one over the rest.
+	// swapchain; a discrete one over an integrated one over the rest, and
+	// of two alike, one that can trace if RayTracedShadows asks.
 	Uint32 NumDevices = 0;
 	vkEnumeratePhysicalDevices( Instance, &NumDevices, NULL );
 	TArray<VkPhysicalDevice> Devices( NumDevices );
@@ -177,10 +291,12 @@ UBOOL UVulkanRenderDevice::CreateDevice()
 			if( (Families(j).queueFlags & VK_QUEUE_GRAPHICS_BIT) && CanPresent )
 			{
 				INT Score
-				=	Props.deviceType==VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU		? 3
-				:	Props.deviceType==VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU	? 2
+				=	Props.deviceType==VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU		? 6
+				:	Props.deviceType==VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU	? 4
 				:	Props.deviceType==VK_PHYSICAL_DEVICE_TYPE_CPU				? 0
-				:																  1;
+				:																  2;
+				if( RayTracedShadows && !MissingForRayTracing(Devices(i), j) )
+					Score++;
 				if( Score>BestScore )
 				{
 					BestScore		= Score;
@@ -216,6 +332,31 @@ UBOOL UVulkanRenderDevice::CreateDevice()
 	MaxAnisotropy = Available.samplerAnisotropy && Anisotropy>1 ? Min( (FLOAT)Anisotropy, Props.limits.maxSamplerAnisotropy ) : 0.f;
 	if( Samples!=VK_SAMPLE_COUNT_1_BIT || MaxAnisotropy>0.f )
 		debugf( NAME_Init, TEXT("Vulkan: %i samples a pixel, anisotropic filtering %ix"), (INT)Samples, (INT)MaxAnisotropy );
+
+	// Ray-traced shadows, if asked and the device can trace; if it can't,
+	// the frame is drawn without them.
+	if( RayTracedShadows )
+	{
+		const TCHAR* Missing = MissingForRayTracing( PhysicalDevice, QueueFamily );
+		RayTracing = Missing==NULL;
+		if( RayTracing )
+			debugf( NAME_Init, TEXT("Vulkan: ray-traced shadows on") );
+		else
+			debugf( NAME_Init, TEXT("Vulkan: no ray-traced shadows (the device lacks %s)"), Missing );
+		if( RayTracing && RayTracedAO )
+			debugf( NAME_Init, TEXT("Vulkan: ray-traced ambient occlusion on") );
+		if( RayTracing && RayTracedSoftShadows )
+			debugf( NAME_Init, TEXT("Vulkan: soft shadows on") );
+		if( RayTracing && RayTracedBounce>0.f )
+			debugf( NAME_Init, TEXT("Vulkan: bounce light on, %.2f strong"), RayTracedBounce );
+	}
+	else if( RayTracedAO || RayTracedSoftShadows )
+	{
+		// They are part of the ray-traced shadows (PLAN.md M79). Bounce
+		// light is too (M80), but it is on by default, waiting for them.
+		debugf( NAME_Init, TEXT("Vulkan: RayTracedAO and RayTracedSoftShadows need RayTracedShadows") );
+	}
+
 	FLOAT Priority = 1.f;
 	VkDeviceQueueCreateInfo QueueInfo = { VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO };
 	QueueInfo.queueFamilyIndex	= QueueFamily;
@@ -225,23 +366,34 @@ UBOOL UVulkanRenderDevice::CreateDevice()
 	Features13.dynamicRendering	= VK_TRUE;
 	Features13.synchronization2	= VK_TRUE;
 	Features13.shaderDemoteToHelperInvocation = VK_TRUE;	// What glslang makes of the shaders' discard.
+	FRayTracingFeatures RayTracingFeatures;
+	if( RayTracing )
+	{
+		RayTracingFeatures.Ask();
+		Features13.pNext = RayTracingFeatures.Chain( NULL );
+	}
 	VkPhysicalDeviceFeatures2 Features = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
 	Features.pNext = &Features13;
 	Features.features.textureCompressionBC = SupportsBC;
 	Features.features.samplerAnisotropy = MaxAnisotropy>0.f;
-	const char* DeviceExtensions[] = { VK_KHR_SWAPCHAIN_EXTENSION_NAME };
+	TArray<const char*> DeviceExtensions;
+	DeviceExtensions.AddItem( VK_KHR_SWAPCHAIN_EXTENSION_NAME );
+	if( RayTracing )
+		for( INT i=0; i<ARRAY_COUNT(RayTracingExtensions); i++ )
+			DeviceExtensions.AddItem( RayTracingExtensions[i] );
 	VkDeviceCreateInfo DeviceInfo = { VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO };
 	DeviceInfo.pNext					= &Features;
 	DeviceInfo.queueCreateInfoCount		= 1;
 	DeviceInfo.pQueueCreateInfos		= &QueueInfo;
-	DeviceInfo.enabledExtensionCount	= ARRAY_COUNT(DeviceExtensions);
-	DeviceInfo.ppEnabledExtensionNames	= DeviceExtensions;
+	DeviceInfo.enabledExtensionCount	= DeviceExtensions.Num();
+	DeviceInfo.ppEnabledExtensionNames	= &DeviceExtensions(0);
 	if( !Check( vkCreateDevice(PhysicalDevice, &DeviceInfo, NULL, &Device), TEXT("vkCreateDevice") ) )
 		return 0;
 	volkLoadDevice( Device );
 	vkGetDeviceQueue( Device, QueueFamily, 0, &Queue );
 
-	// Its memory.
+	// Its memory, with buffers' device addresses for ray tracing, whose
+	// acceleration structures are built from them.
 	VmaVulkanFunctions Functions = {};
 	Functions.vkGetInstanceProcAddr	= vkGetInstanceProcAddr;
 	Functions.vkGetDeviceProcAddr	= vkGetDeviceProcAddr;
@@ -251,6 +403,8 @@ UBOOL UVulkanRenderDevice::CreateDevice()
 	AllocatorInfo.instance			= Instance;
 	AllocatorInfo.vulkanApiVersion	= VK_API_VERSION_1_3;
 	AllocatorInfo.pVulkanFunctions	= &Functions;
+	if( RayTracing )
+		AllocatorInfo.flags |= VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT;
 	if( !Check( vmaCreateAllocator(&AllocatorInfo, &Allocator), TEXT("vmaCreateAllocator") ) )
 		return 0;
 
@@ -306,10 +460,18 @@ UBOOL UVulkanRenderDevice::CreateDevice()
 	SetLayoutInfo.pBindings		= &Binding;
 	if( !Check( vkCreateDescriptorSetLayout(Device, &SetLayoutInfo, NULL, &TextureSetLayout), TEXT("vkCreateDescriptorSetLayout") ) )
 		return 0;
-	VkDescriptorSetLayout SetLayouts[2] = { TextureSetLayout, TextureSetLayout };
+
+	// With ray tracing, a third set: the top level the light maps' shadows
+	// are traced against.
+	if( RayTracing && !CreateTraceSetLayout() )
+	{
+		debugf( NAME_Init, TEXT("Vulkan: no ray-traced shadows (what they draw with can't be made)") );
+		RayTracing = 0;
+	}
+	VkDescriptorSetLayout SetLayouts[3] = { TextureSetLayout, TextureSetLayout, TraceSetLayout };
 	VkPushConstantRange SceneRange = { VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(FSceneConstants) };
 	VkPipelineLayoutCreateInfo LayoutInfo = { VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
-	LayoutInfo.setLayoutCount			= 2;
+	LayoutInfo.setLayoutCount			= RayTracing ? 3 : 2;
 	LayoutInfo.pSetLayouts				= SetLayouts;
 	LayoutInfo.pushConstantRangeCount	= 1;
 	LayoutInfo.pPushConstantRanges		= &SceneRange;
@@ -355,6 +517,15 @@ UBOOL UVulkanRenderDevice::CreateDevice()
 	if( !Check( vkCreateSampler(Device, &SamplerInfo, NULL, &PresentSampler), TEXT("vkCreateSampler") ) )
 		return 0;
 
+	// What tracing draws and builds with; without it, the frame is drawn
+	// without shadows.
+	if( RayTracing && !CreateTracing() )
+	{
+		debugf( NAME_Init, TEXT("Vulkan: no ray-traced shadows (what they draw with can't be made)") );
+		DestroyTracing();
+		RayTracing = 0;
+	}
+
 	return 1;
 	unguard;
 }
@@ -368,6 +539,7 @@ void UVulkanRenderDevice::StopDevice()
 	if( Device )
 	{
 		WaitIdle();
+		DestroyTracing();
 		ReleaseTextures();
 		DestroySwapchain();
 		DestroyFrameImages();
@@ -399,6 +571,8 @@ void UVulkanRenderDevice::StopDevice()
 			vkDestroyPipelineLayout( Device, PresentLayout, NULL );
 		if( TextureSetLayout )
 			vkDestroyDescriptorSetLayout( Device, TextureSetLayout, NULL );
+		if( TraceSetLayout )
+			vkDestroyDescriptorSetLayout( Device, TraceSetLayout, NULL );
 		if( AcquireSemaphore )
 			vkDestroySemaphore( Device, AcquireSemaphore, NULL );
 		if( FrameFence )
@@ -417,12 +591,12 @@ void UVulkanRenderDevice::StopDevice()
 	// All of it is gone.
 	Instance = VK_NULL_HANDLE; WindowSurface = VK_NULL_HANDLE; PhysicalDevice = VK_NULL_HANDLE; Device = VK_NULL_HANDLE;
 	Allocator = NULL; CommandPool = VK_NULL_HANDLE; FrameFence = VK_NULL_HANDLE; AcquireSemaphore = VK_NULL_HANDLE;
-	TextureSetLayout = VK_NULL_HANDLE; SceneLayout = VK_NULL_HANDLE; PresentLayout = VK_NULL_HANDLE;
+	TextureSetLayout = VK_NULL_HANDLE; SceneLayout = VK_NULL_HANDLE; PresentLayout = VK_NULL_HANDLE; TraceSetLayout = VK_NULL_HANDLE;
 	SceneVert = SceneFrag = PresentVert = PresentFrag = VK_NULL_HANDLE;
 	for( INT i=0; i<SAMPLER_MAX; i++ )
 		Samplers[i] = VK_NULL_HANDLE;
 	PresentSampler = VK_NULL_HANDLE;
-	FrameSubmitted = Uploading = InFrame = 0;
+	FrameSubmitted = Uploading = InFrame = RayTracing = 0;
 	unguard;
 }
 
@@ -669,8 +843,8 @@ void UVulkanRenderDevice::DestroyFrameImages()
 -----------------------------------------------------------------------------*/
 
 //
-// The scene's pipeline for a key (see PipelineKey): its blending, and
-// whether it draws lines.
+// The scene's pipeline for a key (see PipelineKey): its blending, whether
+// it draws lines, and whether it traces shadows.
 //
 VkPipeline UVulkanRenderDevice::GetScenePipeline( DWORD Key )
 {
@@ -699,7 +873,7 @@ VkPipeline UVulkanRenderDevice::GetScenePipeline( DWORD Key )
 	ShaderStages[0].module	= SceneVert;
 	ShaderStages[0].pName		= "main";
 	ShaderStages[1].stage		= VK_SHADER_STAGE_FRAGMENT_BIT;
-	ShaderStages[1].module	= SceneFrag;
+	ShaderStages[1].module	= (Key & PIPELINE_Traced) && SceneTraceFrag ? SceneTraceFrag : SceneFrag;
 	ShaderStages[1].pName		= "main";
 
 	VkVertexInputBindingDescription VertexBinding = { 0, sizeof(FHardwareVertex), VK_VERTEX_INPUT_RATE_VERTEX };
@@ -709,6 +883,9 @@ VkPipeline UVulkanRenderDevice::GetScenePipeline( DWORD Key )
 		{ 1, 0, VK_FORMAT_R32G32B32A32_SFLOAT, (uint32_t)STRUCT_OFFSET(FHardwareVertex,U0)       },
 		{ 2, 0, VK_FORMAT_B8G8R8A8_UNORM,      (uint32_t)STRUCT_OFFSET(FHardwareVertex,Diffuse)  },
 		{ 3, 0, VK_FORMAT_B8G8R8A8_UNORM,      (uint32_t)STRUCT_OFFSET(FHardwareVertex,Specular) },
+		{ 4, 0, VK_FORMAT_R32G32B32A32_SFLOAT, (uint32_t)STRUCT_OFFSET(FHardwareVertex,Shares)   },
+		{ 5, 0, VK_FORMAT_R32G32B32A32_SFLOAT, (uint32_t)STRUCT_OFFSET(FHardwareVertex,Short)    },
+		{ 6, 0, VK_FORMAT_B8G8R8A8_UNORM,      (uint32_t)STRUCT_OFFSET(FHardwareVertex,Over)     },
 	};
 	VkPipelineVertexInputStateCreateInfo VertexInput = { VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO };
 	VertexInput.vertexBindingDescriptionCount	= 1;
@@ -924,6 +1101,8 @@ BYTE* UVulkanRenderDevice::AllocateStream( DWORD Size, DWORD Alignment, VkBuffer
 	VkBufferCreateInfo Info = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
 	Info.size	= Chunk.Size;
 	Info.usage	= VK_BUFFER_USAGE_VERTEX_BUFFER_BIT|VK_BUFFER_USAGE_INDEX_BUFFER_BIT|VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+	if( RayTracing )
+		Info.usage |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT|VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR|VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
 	VmaAllocationCreateInfo AllocInfo = {};
 	AllocInfo.usage			= VMA_MEMORY_USAGE_AUTO;
 	AllocInfo.flags			= VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT|VMA_ALLOCATION_CREATE_MAPPED_BIT;
@@ -933,6 +1112,14 @@ BYTE* UVulkanRenderDevice::AllocateStream( DWORD Size, DWORD Alignment, VkBuffer
 		appErrorf( TEXT("Vulkan: out of memory for a frame") );
 	Chunk.Data	= (BYTE*)Result.pMappedData;
 	Chunk.Used	= Size;
+	if( RayTracing )
+	{
+		// Acceleration structures are built from it by its address, and the
+		// shaders that trace find their records in it by theirs.
+		VkBufferDeviceAddressInfo AddressInfo = { VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO };
+		AddressInfo.buffer	= Chunk.Buffer;
+		Chunk.Address		= vkGetBufferDeviceAddress( Device, &AddressInfo );
+	}
 	Buffer		= Chunk.Buffer;
 	Offset		= 0;
 	StreamChunk	= Stream.Num();
@@ -1183,6 +1370,14 @@ void UVulkanRenderDevice::BeginFrame( FPlane ScreenClear )
 	vkCmdSetViewport( DrawCommands, 0, 1, &View );
 	vkCmdSetScissor( DrawCommands, 0, 1, &Scissor );
 	BoundPipeline	= VK_NULL_HANDLE;
+
+	// No draw has traced shadows yet.
+	TraceDrawsStarted	= 0;
+	TraceSetBound		= 0;
+	TraceLights			= NULL;
+	TraceLightsAddress	= 0;
+	TraceFrameRecord	= NULL;
+	TraceFrameAddress	= 0;
 	unguard;
 }
 

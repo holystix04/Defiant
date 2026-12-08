@@ -172,6 +172,7 @@ public:
 	virtual void SetupForSurf( FSceneNode* Frame, FCoords& FacetCoords, FBspDrawList* Draw, FTextureInfo*& LightMap, FTextureInfo*& FogMap, UBOOL Merged )=0;
 	virtual void FinishSurf()=0;
 	virtual void FinishActor()=0;
+	virtual void TraceActor( AActor* Owner )=0;
 	virtual FLOAT FindBrightest( FVector Location, AActor*& Last )=0;
 	virtual FPlane Light( FTransSample& Point, DWORD PolyFlags )=0;
 	virtual FPlane Fog( FTransSample& Point, DWORD PolyFlags )=0;
@@ -476,6 +477,20 @@ class RENDER_API URender : public URenderBase
 	void ShowStat( FSceneNode* Frame, const TCHAR* Fmt, ... );
 	void DrawStats( FSceneNode* Frame );
 	INT ClipDecal( FSceneNode* Frame, FDecal* Decal, UModel* Model, FBspSurf* Surf, FSavedPoly* Poly, FTransTexture**& DecalPoints, INT& NumPts );
+
+	// Ray-traced shadows (PLAN.md M78): what a device that traces them is
+	// given. DrawingLoneActor is set while DrawActor draws an actor on its
+	// own (the weapon in the view, a model in a menu), which is no part of
+	// the level's scene.
+	static UBOOL DrawingLoneActor;
+	void TraceScene( FSceneNode* Frame );
+
+	// Whether a device traces shadows against what is being drawn: the
+	// level's scene, but not an actor drawn on its own.
+	static UBOOL TracingScene( FSceneNode* Frame )
+	{
+		return Frame->Viewport->RenDev->TracesShadows() && !DrawingLoneActor;
+	}
 };
 extern RENDER_API URender* GRender;
 

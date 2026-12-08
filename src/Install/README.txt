@@ -98,6 +98,33 @@ In [VulkanDrv.VulkanRenderDevice], which the game adds to DS9.ini, and in
       Smoother edges: 2, 4 or 8 samples a pixel. 1 draws as the original.
   Anisotropy=1
       Sharper textures at a slant: up to 16. 1 filters as the original.
+  RayTracedShadows=False
+      True adds shadows traced on the graphics card to the original
+      lighting: actors and movers cast them, grates cast them through
+      their holes, and lights no longer shine through walls. It needs a
+      card that traces rays (in Vulkan, with ray queries) and only Vulkan
+      draws them; elsewhere the game draws as before.
+  RayTracedAO=False
+      With RayTracedShadows, True darkens corners, creases and the ground
+      under things as well (ambient occlusion), traced the same way.
+  RayTracedSoftShadows=False
+      With RayTracedShadows, True softens the shadows' edges, the more the
+      further from what casts them, as lights have a size. Both cost frame
+      rate on top of RayTracedShadows.
+  RayTracedBounce=2
+      With RayTracedShadows, lets some light bounce back into the shadows,
+      so a shadow in a lit room is dim rather than black: 1 gives back as
+      much as the room around reflects, more gives back more, and 0 none.
+      It never gives back more than the shadows took away, and costs next
+      to nothing.
+  UnclampedLightMaps=False
+      True lets light go past where the original stopped it, up to twice
+      as bright: pools of light keep brightening towards the lamps rather
+      than flattening out, colored lights keep their color where they
+      overlap, and characters under bright light are lit brighter too.
+      What goes past full fades smoothly towards white. Light the
+      original didn't stop looks just as it did. With
+      UseMultitexture=False the world's light stops at full, as before.
 
 Brightness is the game's own setting (F11, or the menus); it no longer
 changes the whole desktop's gamma.

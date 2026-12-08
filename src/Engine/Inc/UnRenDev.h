@@ -39,6 +39,90 @@ enum EZBufferTest
 	ZTEST_GreaterEqual = 4,
 };
 
+/*------------------------------------------------------------------------------------
+	The scene, for a device that traces shadows (PLAN.md M78).
+------------------------------------------------------------------------------------*/
+
+// How a light changes, as UnLight.cpp's FLightManager::AddLight sorts it.
+// The light maps already hold the shadows the Bsp casts in the light of a
+// light that stays where it is (static or dynamic), but not those of one
+// that moves.
+enum ETraceLightKind
+{
+	TRACELIGHT_Static	= 0,	// Neither moves nor changes.
+	TRACELIGHT_Dynamic	= 1,	// Changes, but stays where it is.
+	TRACELIGHT_Moving	= 2,	// Moves.
+};
+
+//
+// A light as it is in the frame, in world space.
+//
+struct FTraceLight
+{
+	AActor*	Actor;
+	FVector	Location;
+	FVector	Direction;	// Where it points, for the effects that have a direction.
+	FPlane	Color;		// Its color and brightness at the moment, as UnLight.cpp lights with them.
+	FLOAT	Radius;		// WorldLightRadius.
+	BYTE	Kind;		// ETraceLightKind.
+	BYTE	Effect;		// ELightEffect.
+	BYTE	Cone;		// LightCone.
+	UBOOL	SpecialLit;	// It lights only special-lit surfaces and actors.
+	FLOAT	Phase;		// Where an animated effect is at the moment (URender::TraceScene says how each counts it).
+};
+
+//
+// A light of the surface about to be drawn, as its light map has it. A
+// light with shadow bits had the Bsp's shadows baked into the map; the
+// others (moving lights, and a mover's static ones) light it without any.
+//
+struct FTraceSurfLight
+{
+	AActor*	Actor;
+	UBOOL	Baked;		// The light map holds the Bsp's shadows in its light.
+};
+
+//
+// A light of a mesh about to be drawn, as UnLight.cpp's FLightManager::Light
+// lights the mesh's vertices with it.
+//
+struct FTraceActorLight
+{
+	AActor*	Actor;
+	FVector	Location;	// In the frame's space, as the mesh's points are.
+	FPlane	Color;		// What its share at a point scales: its color now, fading in or out as it is.
+	FLOAT	Radius;
+	UBOOL	Hidden;		// The Bsp hides it from the mesh's centre: it lights the mesh only where traced rays find it, and if they aren't traced, not at all.
+};
+
+//
+// A mesh about to be drawn, and how its vertices are lit: each light's share
+// at a point, as FLightManager::Light works it out, times Scale, added up
+// and to Ambient.
+//
+struct FTraceActor
+{
+	AActor*					Actor;		// The mesh's.
+	FVector					Ambient;
+	FLOAT					Scale;
+	FLOAT					Specular;	// The lit actor's.
+	const FTraceActorLight*	Lights;
+	INT						NumLights;
+};
+
+//
+// A mesh's triangle, by its vertices, with the flags it is drawn with. A
+// masked one has the texture whose holes let light through it, and where
+// its corners are on that texture, as fractions of it (1 is once across).
+//
+struct FTraceTri
+{
+	INT			iVertex[3];
+	DWORD		PolyFlags;
+	UTexture*	Texture;	// With PF_Masked, its texture; NULL lets light through all of it.
+	FLOAT		U[3], V[3];
+};
+
 //
 // A low-level 3D rendering device.
 //
@@ -101,6 +185,35 @@ class ENGINE_API URenderDevice : public USubsystem
 	virtual void DrawStats( FSceneNode* Frame ) {}
 	virtual void SetSceneNode( FSceneNode* Frame ) {}
 	virtual void PrecacheTexture( FTextureInfo& Info, DWORD PolyFlags ) {}
+
+	// Ray-traced shadows (PLAN.md M78). A device that traces them says so,
+	// and Render then gives it the scene, in world space; to any other device
+	// these are never called. They add no variables, so the class's layout,
+	// which script shares, stays as it was.
+	//
+	// TraceScene comes before each master frame is drawn, with the level's
+	// lights as they are in it. TraceMesh comes with each mesh drawn in the
+	// level, once Render has posed it: its vertices and the triangles they
+	// make. TraceSurface comes before a surface with a light map is drawn
+	// (DrawComplexSurface), with the lights its light map was made with, the
+	// mover it belongs to, if any, and the zone it is drawn in. TraceActor
+	// comes once Render has found the lights of a mesh it draws in the
+	// level, before its triangles (DrawGouraudPolygon), with them; and with
+	// NULL once they are drawn.
+	// TraceLevelGone comes as a level is destroyed (ULevel::Destroy), to
+	// every device, whether it traces or not.
+	virtual UBOOL TracesShadows() { return 0; }
+	virtual void TraceScene( FSceneNode* Frame, const FTraceLight* Lights, INT NumLights ) {}
+	virtual void TraceSurface( FSceneNode* Frame, AActor* Owner, INT iZone, const FTraceSurfLight* Lights, INT NumLights ) {}
+	virtual void TraceMesh( FSceneNode* Frame, AActor* Owner, const FVector* Verts, INT NumVerts, const FTraceTri* Tris, INT NumTris ) {}
+	virtual void TraceActor( FSceneNode* Frame, const FTraceActor* Actor ) {}
+	virtual void TraceLevelGone( ULevel* Level ) {}
+
+	// Whether the device draws light past the original's ceiling (PLAN.md
+	// M82): Render then builds light maps whose channels go on to 255,
+	// twice the 127 they stopped at, and lights meshes up to 2 rather than
+	// 1, and the device draws them so.
+	virtual UBOOL UnclampedLighting() { return 0; }
 };
 
 #endif

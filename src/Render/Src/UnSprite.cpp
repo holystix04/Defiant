@@ -950,7 +950,9 @@ void URender::DrawActor( FSceneNode* Frame, AActor* Actor )
 		UBOOL bProjectsShadows = Actor->bProjectsShadows;
 		Actor->bProjectsShadows = 0;
 		Actor->C3DGetActorAnimState();
+		DrawingLoneActor = 1;
 		DrawActorSprite( Frame, &Sprite );
+		DrawingLoneActor = 0;
 		Actor->bProjectsShadows = bProjectsShadows;
 	}
 	unguard;

@@ -105,7 +105,8 @@ struct FHardwareStates
 
 //
 // A vertex as Direct3D 7 took it, transformed and lit (D3DFVF_XYZRHW): the
-// devices' shaders read this layout.
+// devices' shaders read this layout. A mesh drawn with ray-traced shadows
+// (PLAN.md M78) has what they take off its diffuse color after it.
 //
 struct FHardwareVertex
 {
@@ -116,6 +117,9 @@ struct FHardwareVertex
 	FLOAT	U1, V1;			// Stage 1's.
 	DWORD	Diffuse;		// 0xAARRGGBB, as D3DCOLOR.
 	DWORD	Specular;
+	FLOAT	Shares[4];		// With SCENE_MeshShadows, each traced light's share of the diffuse color, by its color in the draw's record.
+	FLOAT	Short[4];		// With SCENE_MeshShadows, how much less the diffuse color has, in red, green and blue, than its lights add up to, less what comes off it whatever the rays find; and that last, at most, in any of them.
+	DWORD	Over;			// With SCENE_Overbright, the light past full that the diffuse color has as well, 0xAARRGGBB (PLAN.md M82).
 };
 
 // What a draw does, as the scene shaders' flags.
@@ -127,7 +131,18 @@ enum ESceneFlags
 	SCENE_Specular			= 8,
 	SCENE_AlphaTest			= 16,
 	SCENE_Fog				= 32,
+	SCENE_Shadows			= 64,	// Traced shadows come off the light map: stage 1's texture, or stage 0's without one.
+	SCENE_MeshShadows		= 128,	// Traced shadows come off a mesh's diffuse color.
+	SCENE_AO				= 256,	// With either, traced ambient occlusion darkens it as well (PLAN.md M79).
+	SCENE_SoftShadows		= 512,	// With either, its lights are spheres, and their shadows soft (PLAN.md M79).
+	SCENE_HalfLight0		= 1024,	// Stage 0's texture is a light or fog map with half its light, to go past full (PLAN.md M82).
+	SCENE_HalfLight1		= 2048,	// Stage 1's is.
+	SCENE_Overbright		= 4096,	// The vertices' Over adds to the diffuse color (PLAN.md M82).
 };
+
+// A pipeline key's bit (see UHardwareRenderDevice::PipelineKey) for the
+// draws that trace shadows, whose shader traces rays (PLAN.md M78).
+#define PIPELINE_Traced		0x100
 
 //
 // The scene shaders' constants (VulkanDrv's Scene.glsl, D3D12Drv's
@@ -140,7 +155,8 @@ struct FSceneConstants
 	FLOAT	FogEnd;
 	FLOAT	FogScale;
 	DWORD	Flags;
-	DWORD	Pad[3];
+	DWORD	Pad;
+	DWORD	TraceData[2];	// With SCENE_Shadows or SCENE_MeshShadows, where the device finds what the shadows need (VulkanDrv: its address).
 };
 
 // The samplers: filtering, and whether the mipmaps are used.
@@ -164,6 +180,7 @@ struct FHardwareTexture
 	INT		FirstMip;			// The engine's first mipmap it has.
 	FLOAT	UScale, VScale;		// Texture coordinates from texels.
 	FColor	MaxColor;
+	UBOOL	HalfLight;			// A light or fog map with half its light, which the shader doubles: the channels go past 127, twice full (PLAN.md M82).
 };
 
 //
@@ -200,6 +217,254 @@ struct FHardwareStage
 };
 
 /*-----------------------------------------------------------------------------
+	The scene, for ray-traced shadows (PLAN.md M78).
+-----------------------------------------------------------------------------*/
+
+//
+// A masked triangle: the mask of its texture, by its index in the scene's
+// Masks, and where its corners are on the texture, as fractions of it (1 is
+// once across), in the order of its corners' indices.
+//
+struct FTraceMaskedTri
+{
+	INT		Mask;
+	FLOAT	UV[3][2];
+};
+
+//
+// Triangles that stop light: their corners, three indices a triangle into
+// them, and each triangle's poly flags; and the masked ones, which stop it
+// only where their textures are opaque, after them, with three indices
+// each into the same corners.
+//
+struct FTraceGeometry
+{
+	TArray<FVector>	Verts;
+	TArray<DWORD>	Indices;
+	TArray<DWORD>	PolyFlags;
+	TArray<DWORD>	MaskedIndices;
+	TArray<FTraceMaskedTri> Masked;
+
+	INT NumTris() const
+	{
+		return PolyFlags.Num();
+	}
+	INT NumMasked() const
+	{
+		return Masked.Num();
+	}
+	void AddTri( DWORD A, DWORD B, DWORD C, DWORD Flags )
+	{
+		INT i = Indices.Add( 3 );
+		Indices(i+0) = A;
+		Indices(i+1) = B;
+		Indices(i+2) = C;
+		PolyFlags.AddItem( Flags );
+	}
+	void AddMaskedTri( DWORD A, DWORD B, DWORD C, const FTraceMaskedTri& Tri )
+	{
+		INT i = MaskedIndices.Add( 3 );
+		MaskedIndices(i+0) = A;
+		MaskedIndices(i+1) = B;
+		MaskedIndices(i+2) = C;
+		Masked.AddItem( Tri );
+	}
+
+	// Empties it, keeping the room it had, for a frame like the last.
+	void Reset()
+	{
+		Verts.Empty( Verts.Num() );
+		Indices.Empty( Indices.Num() );
+		PolyFlags.Empty( PolyFlags.Num() );
+		MaskedIndices.Empty( MaskedIndices.Num() );
+		Masked.Empty( Masked.Num() );
+	}
+	void Empty()
+	{
+		Verts.Empty();
+		Indices.Empty();
+		PolyFlags.Empty();
+		MaskedIndices.Empty();
+		Masked.Empty();
+	}
+};
+
+//
+// Where a masked texture is opaque: a bit a texel, set where the texel is
+// drawn (a palette's first color is a hole, as the alpha test has it), in
+// rows of USize. The level of detail is the finest no bigger than
+// TRACE_MASK_SIZE a side.
+//
+struct FTraceMask
+{
+	UTexture*		Texture;
+	INT				USize, VSize;
+	FLOAT			UTile, VTile;	// How far in the world the texture spans on the Bsp before it repeats, at its DrawScale.
+	TArray<DWORD>	Bits;
+};
+#define TRACE_MASK_SIZE		1024
+
+//
+// A mover: its brush's triangles, in the brush's own space, and where the
+// brush is this frame.
+//
+struct FTraceMover
+{
+	AMover*			Actor;
+	UModel*			Brush;			// Actor's, when it was taken.
+	FTraceGeometry	Geometry;
+	FLOAT			ToWorld[3][4];	// From the brush's space to the world's: three rows of x, y, z and a translation.
+	UBOOL			Visible;		// It is in the level this frame, and not hidden.
+};
+
+//
+// A mesh Render drew this frame, in the frame's mesh geometry: its corners,
+// in world space, from FirstVert, and its triangles from FirstTri, whose
+// indices count from FirstVert (its masked ones' too).
+//
+struct FTraceMesh
+{
+	AActor*	Actor;
+	INT		FirstVert, NumVerts;
+	INT		FirstTri, NumTris;
+	INT		FirstMasked, NumMasked;	// Its masked triangles, from FirstMasked in the geometry's.
+	INT		Instance;	// The index of its actor's first mesh in the frame's, which all its actor's meshes go by.
+};
+
+//
+// The room a light has around it, when shadows are soft (PLAN.md M79): it
+// is a sphere of TRACE_LIGHT_SIZE, cut off on each axis where the Bsp comes
+// nearer, so that no part of it sits in a wall or a ceiling and shadows
+// what it lights. Lo and Hi are how far it reaches towards -X, -Y, -Z and
+// +X, +Y, +Z from Location, where it was when the room was measured.
+//
+struct FTraceLightRoom
+{
+	FVector	Location;
+	FVector	Lo, Hi;
+};
+#define TRACE_LIGHT_SIZE	24.f
+
+//
+// Where the frame's first master view looks from, for a pass that traces
+// from the eye (RTDEBUG BVH): a pixel's centre on the frame, at (PX, PY) as
+// a shader has it, looks along
+//
+//	XAxis * (PX-CenterX)/ProjZ + YAxis * (PY-CenterY)/ProjZ + ZAxis
+//
+// from Origin, as URender projects a point (UnRender.cpp, Project).
+//
+struct FTraceView
+{
+	FVector	Origin;
+	FVector	XAxis, YAxis, ZAxis;	// The view's right, down and ahead, in world space.
+	FLOAT	CenterX, CenterY;
+	FLOAT	ProjZ;
+	INT		X, Y, XL, YL;			// Where on the frame it is drawn, in pixels.
+};
+
+// What RTDEBUG shows in place of the frame, or over it.
+enum ETraceDebug
+{
+	TRACEDEBUG_Off,
+	TRACEDEBUG_Shadow,	// The light maps and the meshes' light alone, with what the shadows take off them in red.
+	TRACEDEBUG_Lights,	// How many lights each pixel of a light map or a mesh traces, from none (grey) to four (red).
+	TRACEDEBUG_BVH,		// What the eye's rays hit in the acceleration structures.
+	TRACEDEBUG_AO,		// The ambient occlusion alone, from black (all of it) to white (none).
+};
+
+// The most lights a surface's shadows are traced from: the strongest of its
+// light map's. Each pixel traces the four strongest of these where it is.
+#define TRACE_SURFACE_LIGHTS	16
+
+//
+// What the shadows on a surface's light map need: where the surface is, and
+// the lights they are traced from.
+//
+struct FTraceSurface
+{
+	FTraceView	View;		// The frame it is drawn in, to find each pixel in the world.
+	FVector		Normal;		// Its plane's, in world space.
+	INT			Mover;		// The mover it is part of, by its index in Movers, or INDEX_NONE; a mover doesn't shadow itself.
+	UBOOL		Masked;		// It is masked: a sheet with holes, lit from both sides, whose rays start towards the light, not the eye.
+	INT			NumLights;
+	INT			Lights[TRACE_SURFACE_LIGHTS];	// By their index in the frame's Lights.
+	UBOOL		Baked[TRACE_SURFACE_LIGHTS];	// The light map has the Bsp's shadows in this light.
+	FVector		Bounce;		// The most bounce light gives back where the shadows take light off (PLAN.md M80); nothing without it.
+};
+
+// The most lights a mesh's shadows are traced from: the strongest of those
+// that light it, where it stands.
+#define TRACE_ACTOR_LIGHTS		4
+
+//
+// What the shadows on a mesh need, as its draws with one texture have them:
+// where it is drawn, its own instance, and the lights they are traced from.
+//
+struct FTraceActorShadows
+{
+	FTraceView	View;		// The frame it is drawn in, to find each pixel in the world.
+	INT			Mesh;		// Its instance, by its first mesh's index in Meshes, or INDEX_NONE; a mesh doesn't shadow itself.
+	INT			NumLights;
+	INT			Lights[TRACE_ACTOR_LIGHTS];	// By their index in the frame's Lights.
+	FPlane		Colors[TRACE_ACTOR_LIGHTS];	// What each one's share scales, as the draws' diffuse color has it; W is 1 if the original didn't light the mesh with it (FTraceActorLight::Hidden).
+	FVector		Bounce;		// As FTraceSurface's, in the draws' diffuse color.
+};
+
+//
+// What shadows are traced against: the level's Bsp and movers, taken when
+// the level is first drawn, and the meshes and lights of the frame.
+//
+struct FTraceScene
+{
+	ULevel*				Level;		// Whose the Bsp and the movers are; NULL for none.
+	INT					Serial;		// Counts the levels taken and let go, so a device knows its own copy is stale.
+	FTraceGeometry		World;		// The Bsp in world space, without the movers.
+	TArray<FTraceMover>	Movers;
+
+	// The masked textures the level's triangles and the meshes' have, which
+	// are kept with the level, by their index in Masks.
+	TArray<FTraceMask>	Masks;
+	TMap<UTexture*,INT>	MaskIndex;
+
+	// The frame's.
+	UBOOL				FrameTaken;	// The lights, the view and the movers' places are this frame's.
+	FTraceView			View;
+	FTraceGeometry		MeshGeometry;
+	TArray<FTraceMesh>	Meshes;
+	TArray<FTraceLight>	Lights;
+	TMap<AActor*,INT>	LightIndex;	// Each light's index in Lights, by its actor.
+	TArray<FTraceLightRoom> LightRooms;	// With soft shadows, each light's room, as Lights has them.
+	TMap<AActor*,FTraceLightRoom> RoomCache;	// The rooms measured in the level, by the light's actor.
+	UBOOL				Reported;	// The first frame of the level has been logged.
+
+	// The surface about to be drawn: its light map's lights, as Render gave
+	// them (TraceSurface), and the mover it is part of.
+	UBOOL				SurfTaken;
+	AActor*				SurfOwner;
+	TArray<FTraceSurfLight> SurfLights;
+
+	// The mesh being drawn: how Render lights it (TraceActor), which of its
+	// lights are traced, and what the device gave for the draws, for the
+	// texture whose MaxColor ActorColor is.
+	UBOOL				ActorTaken;
+	FTraceActor			Actor;		// Its Lights are ActorLights.
+	TArray<FTraceActorLight> ActorLights;
+	INT					ActorTraced[TRACE_ACTOR_LIGHTS];	// The traced ones, by their index in ActorLights.
+	FTraceActorShadows	ActorShadows;
+	QWORD				ActorData;
+	FPlane				ActorColor;
+
+	// The zone the surface about to be drawn is in, as Render lights it.
+	INT					SurfZone;
+
+	// With bounce light (PLAN.md M80), each zone's: what its surfaces
+	// reflect on average, made on the level's first frame.
+	ULevel*				BounceLevel;	// Whose zones ZoneBounce has, or NULL.
+	FVector				ZoneBounce[FBspNode::MAX_ZONES];
+};
+
+/*-----------------------------------------------------------------------------
 	UHardwareRenderDevice.
 -----------------------------------------------------------------------------*/
 
@@ -221,6 +486,11 @@ public:
 	BITFIELD		UseVSync;
 	INT				MultiSamples;		// Samples a pixel, for smoother edges; 1 draws as the original did.
 	INT				Anisotropy;			// Anisotropic texture filtering up to this; 1 filters as the original did.
+	BITFIELD		RayTracedShadows;	// Shadows traced against the scene, on top of the original lighting (PLAN.md M78).
+	BITFIELD		RayTracedAO;		// With them, ambient occlusion traced as well (PLAN.md M79).
+	BITFIELD		RayTracedSoftShadows;	// With them, soft shadows: each light a small sphere (PLAN.md M79).
+	FLOAT			RayTracedBounce;	// With them, bounce light given back where the shadows darken, this strong; 0 for none (PLAN.md M80).
+	BITFIELD		UnclampedLightMaps;	// Light maps and meshes lit past the original's ceiling, up to twice it (PLAN.md M82).
 
 	// The window.
 	SDL_Window*		Window;
@@ -232,6 +502,7 @@ public:
 	UBOOL			InFrame;			// Between Lock and Unlock.
 	UBOOL			Uploading;			// Texture uploads are being recorded, for before the frame's drawing.
 	UBOOL			SupportsBC;			// The device takes DXT1 textures as they are.
+	UBOOL			RayTracing;			// RayTracedShadows is on, and the device started with what tracing needs.
 
 	// Textures.
 	TMap<QWORD,FHardwareTexture*> Textures;
@@ -267,6 +538,13 @@ public:
 	// Stats.
 	INT				StatSurfs, StatPolys, StatTiles, StatBatches, StatUploads;
 
+	// What shadows are traced against, while RayTracing.
+	FTraceScene		Trace;
+	BYTE			TraceDebug;			// ETraceDebug, from the RTDEBUG command.
+	QWORD			ShadowData;			// What the device gave for the shadows of the light map or mesh being drawn, or 0.
+	DWORD			ShadowKind;			// SCENE_Shadows or SCENE_MeshShadows, which ShadowData is for.
+	UBOOL			OverbrightDraw;		// The vertices being drawn have light past full in Over (PLAN.md M82).
+
 	// Constructors.
 	void StaticConstructor();
 
@@ -298,6 +576,13 @@ public:
 	UBOOL SetDepthBias( FLOAT Bias );
 	UBOOL SetZBufferTest( EZBufferTest Test );
 	void PrecacheTexture( FTextureInfo& Info, DWORD PolyFlags );
+	UBOOL TracesShadows();
+	void TraceScene( FSceneNode* Frame, const FTraceLight* Lights, INT NumLights );
+	void TraceSurface( FSceneNode* Frame, AActor* Owner, INT iZone, const FTraceSurfLight* Lights, INT NumLights );
+	void TraceMesh( FSceneNode* Frame, AActor* Owner, const FVector* Verts, INT NumVerts, const FTraceTri* Tris, INT NumTris );
+	void TraceActor( FSceneNode* Frame, const FTraceActor* Actor );
+	void TraceLevelGone( ULevel* Level );
+	UBOOL UnclampedLighting();
 
 	// UHardwareRenderDevice interface: the drawing.
 	void SetBlending( DWORD PolyFlags );
@@ -309,6 +594,41 @@ public:
 	void RetireTextures();
 	void ReleaseTextures();
 	static DWORD PipelineKey( const FHardwareStates& S, UBOOL Lines );
+
+	// UHardwareRenderDevice interface: the scene shadows are traced against
+	// (TraceScene.cpp).
+	void TakeTraceLevel( ULevel* Level );
+	void MeasureLightRoom( const FTraceLight& Light, FTraceLightRoom& Room );
+	void TakeTraceMover( AMover* Mover );
+	INT TraceMask( UTexture* Texture );
+	void PlaceTraceMovers();
+	void StartTraceFrame();
+	void EndTraceFrame();
+	void MakeTraceView( FSceneNode* Frame, FTraceView& View );
+	QWORD TraceSurfaceShadows( FSceneNode* Frame, FSurfaceInfo& Surface, FSurfaceFacet& Facet );
+	QWORD TraceActorShadows( DWORD PolyFlags );
+	void LightTraceVertex( FHardwareVertex& V, const FTransTexture& P );
+	void MakeZoneBounce();
+	FVector ZoneBounce( INT iZone, const FPlane& Scale );
+
+	// UHardwareRenderDevice interface: what a device that traces shadows
+	// does with its API. Only a device that sets RayTracing is asked.
+
+	// The frame's scene is complete, its drawing done but for this: builds
+	// what the API traces against, from Trace, and draws what TraceDebug
+	// asks for over the frame.
+	virtual void TraceFrame() {}
+
+	// What was built from the level is no longer needed: the level is gone.
+	virtual void ReleaseTraceLevel() {}
+
+	// A surface's light map is about to be drawn with shadows: what the
+	// draws' shaders need is put where they find it, and FSceneConstants'
+	// TraceData says where. Returns that, or 0 for no shadows.
+	virtual QWORD TraceSurfaceData( const FTraceSurface& Surface ) { return 0; }
+
+	// The same, for a mesh's draws with one texture.
+	virtual QWORD TraceActorData( const FTraceActorShadows& Actor ) { return 0; }
 
 	// UHardwareRenderDevice interface: what each device does with its API.
 

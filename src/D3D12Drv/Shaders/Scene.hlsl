@@ -23,6 +23,9 @@ static const uint SCENE_Texture1			= 4u;	// Stage 1 multiplies by its texture.
 static const uint SCENE_Specular			= 8u;	// The specular color is added.
 static const uint SCENE_AlphaTest			= 16u;	// Alpha must be over a half to draw.
 static const uint SCENE_Fog					= 32u;	// Table fog.
+static const uint SCENE_HalfLight0			= 1024u;	// Stage 0's texture is a light or fog map with half its light, to go past full (PLAN.md M82).
+static const uint SCENE_HalfLight1			= 2048u;	// Stage 1's is.
+static const uint SCENE_Overbright			= 4096u;	// The vertex's Over adds to the diffuse color (PLAN.md M82).
 
 Texture2D		Texture0 : register(t0);
 SamplerState	Sampler0 : register(s0);
@@ -35,6 +38,7 @@ struct FVertex
 	float4	TexCoord	: TEXCOORD0;	// Stage 0's U and V, then stage 1's.
 	float4	Diffuse		: COLOR0;
 	float4	Specular	: COLOR1;
+	float4	Over		: COLOR2;		// Light past full, with SCENE_Overbright.
 };
 
 struct FPixel
@@ -44,6 +48,7 @@ struct FPixel
 	float4	Diffuse		: COLOR0;
 	float4	Specular	: COLOR1;
 	float	FogCoord	: TEXCOORD1;
+	float4	Over		: COLOR2;
 };
 
 FPixel VSMain( FVertex In )
@@ -58,6 +63,7 @@ FPixel VSMain( FVertex In )
 	Out.TexCoord = In.TexCoord;
 	Out.Diffuse  = In.Diffuse;
 	Out.Specular = In.Specular;
+	Out.Over	 = In.Over;
 
 	// Table fog goes by the vertex's Z, as the Direct3D 7 device the
 	// screenshot references come from computed it.
@@ -65,23 +71,64 @@ FPixel VSMain( FVertex In )
 	return Out;
 }
 
+//
+// Light past full (PLAN.md M82): Base is the pixel as the original's
+// ceiling would have it, and Full as lit past it. Where nothing is past
+// full the two are the same, and so is the result; past it, the color goes
+// on towards white, more slowly the nearer it is, rather than stopping.
+//
+float3 RollOff( float3 Base, float3 Full )
+{
+	float3 Room = max( 1.0 - Base, 1.0/1024.0 );
+	return Base + Room * (1.0 - exp( -max(Full - Base, 0.0) / Room ));
+}
+
+//
+// How much of Light stops at full.
+//
+float3 UpToFull( float3 Light )
+{
+	return min( Light, 1.0 ) / max( Light, 1.0/1024.0 );
+}
+
 float4 PSMain( FPixel In ) : SV_Target
 {
+	// Light past full, with the original's ceiling lifted (PLAN.md M82):
+	// a mesh's in the vertex's Over, and a light map's at half in its
+	// texture, doubled here.
+	bool PastFull = (Flags & (SCENE_HalfLight1|SCENE_Overbright))!=0u && (Flags & SCENE_BlendDiffuseAlpha)==0u;
+	float3 Light1 = 1.0;
+
 	// Stage 0: the texture times the diffuse color (MODULATE), or blended
 	// over it by the diffuse alpha (BLENDDIFFUSEALPHA), or no texture.
-	float4 Color = In.Diffuse;
+	float4 Lit = In.Diffuse;
+	if( PastFull && (Flags & SCENE_Overbright)!=0u )
+		Lit.rgb += In.Over.rgb;
+	float4 Color = Lit;
 	if( (Flags & SCENE_Texture0)!=0u )
 	{
 		float4 Texel = Texture0.Sample( Sampler0, In.TexCoord.xy );
+		if( (Flags & SCENE_HalfLight0)!=0u )
+			Texel.rgb *= 2.0;
 		if( (Flags & SCENE_BlendDiffuseAlpha)!=0u )
-			Color = float4( lerp(In.Diffuse.rgb, Texel.rgb, In.Diffuse.a), Texel.a * In.Diffuse.a );
+			Color = float4( lerp(Lit.rgb, Texel.rgb, Lit.a), Texel.a * Lit.a );
 		else
-			Color = Texel * In.Diffuse;
+			Color = Texel * Lit;
 
 		// Stage 1: times the second texture; the alpha stays.
 		if( (Flags & SCENE_Texture1)!=0u )
-			Color.rgb *= Texture1.Sample( Sampler1, In.TexCoord.zw ).rgb;
+		{
+			float3 Texel1 = Texture1.Sample( Sampler1, In.TexCoord.zw ).rgb;
+			if( (Flags & SCENE_HalfLight1)!=0u )
+			{
+				Texel1 *= 2.0;
+				Light1 = Texel1;
+			}
+			Color.rgb *= Texel1;
+		}
 	}
+	if( PastFull )
+		Color.rgb = RollOff( Color.rgb * UpToFull(Lit.rgb) * UpToFull(Light1), Color.rgb );
 
 	// The specular color, added.
 	if( (Flags & SCENE_Specular)!=0u )

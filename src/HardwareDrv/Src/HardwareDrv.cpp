@@ -56,6 +56,11 @@ void UHardwareRenderDevice::StaticConstructor()
 	new(GetClass(),TEXT("UseVSync"),		RF_Public)UBoolProperty( CPP_PROPERTY(UseVSync        ), TEXT("Options"), CPF_Config );
 	new(GetClass(),TEXT("MultiSamples"),	RF_Public)UIntProperty ( CPP_PROPERTY(MultiSamples    ), TEXT("Options"), CPF_Config );
 	new(GetClass(),TEXT("Anisotropy"),		RF_Public)UIntProperty ( CPP_PROPERTY(Anisotropy      ), TEXT("Options"), CPF_Config );
+	new(GetClass(),TEXT("RayTracedShadows"),RF_Public)UBoolProperty( CPP_PROPERTY(RayTracedShadows), TEXT("Options"), CPF_Config );
+	new(GetClass(),TEXT("RayTracedAO"),		RF_Public)UBoolProperty( CPP_PROPERTY(RayTracedAO     ), TEXT("Options"), CPF_Config );
+	new(GetClass(),TEXT("RayTracedSoftShadows"),RF_Public)UBoolProperty( CPP_PROPERTY(RayTracedSoftShadows), TEXT("Options"), CPF_Config );
+	new(GetClass(),TEXT("RayTracedBounce"),	RF_Public)UFloatProperty( CPP_PROPERTY(RayTracedBounce), TEXT("Options"), CPF_Config );
+	new(GetClass(),TEXT("UnclampedLightMaps"),RF_Public)UBoolProperty( CPP_PROPERTY(UnclampedLightMaps), TEXT("Options"), CPF_Config );
 
 	// Until the ini says otherwise, the Direct3D device's settings in the
 	// retail DS9.ini. Its flips waited for the display's refresh; VSync is
@@ -71,6 +76,19 @@ void UHardwareRenderDevice::StaticConstructor()
 	// Neither multisampling nor anisotropic filtering, as the original.
 	MultiSamples		= 1;
 	Anisotropy			= 1;
+
+	// The original's lighting alone, unless asked for more (PLAN.md M78).
+	RayTracedShadows	= 0;
+	RayTracedAO			= 0;
+	RayTracedSoftShadows = 0;
+
+	// Bounce light comes with the ray-traced shadows unless set to 0, so
+	// that their shadows aren't black (PLAN.md M80).
+	RayTracedBounce		= 2.f;
+
+	// Light stops where the original's did (PLAN.md M82).
+	UnclampedLightMaps	= 0;
+
 	VolumetricLighting	= 1;
 	ShinySurfaces		= 1;
 	Coronas				= 1;
@@ -104,11 +122,15 @@ UBOOL UHardwareRenderDevice::Init( UViewport* InViewport, INT NewX, INT NewY, IN
 		return 0;
 	}
 	Window = ((UWindowsViewport*)Viewport)->Window;
+	RayTracing = 0;
 	if( !StartDevice() )
 	{
 		StopDevice();
 		return 0;
 	}
+
+	if( UnclampedLightMaps )
+		debugf( NAME_Init, TEXT("%s: light past the original's ceiling on"), ApiName() );
 
 	// A white texel, for a stage without a texture.
 	INT Pitch;
@@ -264,6 +286,31 @@ UBOOL UHardwareRenderDevice::Exec( const TCHAR* Cmd, FOutputDevice& Ar )
 			Ar.Logf( i ? TEXT(" %ix%i") : TEXT("%ix%i"), Res(i), Res(i+1) );
 		return 1;
 	}
+	else if( ParseCommand(&Cmd,TEXT("RTDEBUG")) )
+	{
+		// What ray-traced shadows (PLAN.md M78) see, over the frame.
+		static const TCHAR* Modes[] = { TEXT("OFF"), TEXT("SHADOW"), TEXT("LIGHTS"), TEXT("BVH"), TEXT("AO") };
+		if( !RayTracing )
+		{
+			Ar.Log( TEXT("RTDEBUG: ray-traced shadows are off") );
+			return 1;
+		}
+		if( *Cmd )
+		{
+			INT Mode = INDEX_NONE;
+			for( INT i=0; i<ARRAY_COUNT(Modes); i++ )
+				if( ParseCommand(&Cmd,Modes[i]) )
+					Mode = i;
+			if( Mode==INDEX_NONE )
+			{
+				Ar.Log( TEXT("RTDEBUG: OFF; SHADOW for what the shadows take off the light maps; LIGHTS for how many lights a pixel traces; BVH for what the eye's rays hit; AO for the ambient occlusion alone") );
+				return 1;
+			}
+			TraceDebug = Mode;
+		}
+		Ar.Logf( TEXT("RTDEBUG %s"), Modes[TraceDebug] );
+		return 1;
+	}
 	return 0;
 	unguard;
 }
@@ -281,6 +328,9 @@ void UHardwareRenderDevice::Lock( FPlane InFlashScale, FPlane InFlashFog, FPlane
 	HitData		= InHitData;
 	HitSize		= InHitSize;
 	StatSurfs = StatPolys = StatTiles = StatBatches = StatUploads = 0;
+	ShadowData = 0;
+	if( RayTracing )
+		StartTraceFrame();
 	BeginFrame( ScreenClear );
 	BatchStateValid	= 0;
 	InFrame			= 1;
@@ -291,6 +341,11 @@ void UHardwareRenderDevice::Unlock( UBOOL Blit )
 {
 	guard(UHardwareRenderDevice::Unlock);
 	FlushBatch();
+	if( RayTracing )
+	{
+		EndTraceFrame();
+		TraceFrame();
+	}
 	InFrame = 0;
 	EndFrame( Blit );
 	if( HitSize )
@@ -324,6 +379,9 @@ void UHardwareRenderDevice::GetStats( TCHAR* Result )
 	guard(UHardwareRenderDevice::GetStats);
 	appSprintf( Result, TEXT("surf=%03i poly=%03i tile=%03i batches=%03i uploads=%03i textures=%i"),
 		StatSurfs, StatPolys, StatTiles, StatBatches, StatUploads, Textures.Num() );
+	if( RayTracing )
+		appSprintf( Result + appStrlen(Result), TEXT(" traced: lights=%i meshes=%i meshtris=%i"),
+			Trace.Lights.Num(), Trace.Meshes.Num(), Trace.MeshGeometry.NumTris() );
 	unguard;
 }
 
@@ -441,6 +499,29 @@ void UHardwareRenderDevice::CommitState( UBOOL Lines )
 	}
 	S.Constants.ScreenScale[0]	= 2.f / FrameX;
 	S.Constants.ScreenScale[1]	= 2.f / FrameY;
+
+	// Light past full (PLAN.md M82): light and fog maps with half their
+	// light, and meshes' colors with what is past full in Over.
+	if( (Flags & SCENE_Texture0) && S.Textures[0]->HalfLight )
+		Flags |= SCENE_HalfLight0;
+	if( (Flags & SCENE_Texture1) && S.Textures[1]->HalfLight )
+		Flags |= SCENE_HalfLight1;
+	if( OverbrightDraw && !Lines )
+		Flags |= SCENE_Overbright;
+
+	// A light map's or a mesh's traced shadows (PLAN.md M78), with a shader
+	// that traces.
+	if( ShadowData && !Lines )
+	{
+		Flags |= ShadowKind;
+		if( RayTracedAO )
+			Flags |= SCENE_AO;
+		if( RayTracedSoftShadows )
+			Flags |= SCENE_SoftShadows;
+		S.PipelineKey				|= PIPELINE_Traced;
+		S.Constants.TraceData[0]	= (DWORD)ShadowData;
+		S.Constants.TraceData[1]	= (DWORD)(ShadowData >> 32);
+	}
 	S.Constants.Flags			= Flags;
 
 	// What changed.
@@ -547,6 +628,11 @@ void UHardwareRenderDevice::DrawComplexSurface( FSceneNode* Frame, FSurfaceInfo&
 	if( SurfaceVerts.Num()<VertexCount )
 		SurfaceVerts.Add( VertexCount - SurfaceVerts.Num() );
 
+	// The shadows traced on its light map (PLAN.md M78), if Render gave its
+	// lights.
+	QWORD Shadows = RayTracing ? TraceSurfaceShadows( Frame, Surface, Facet ) : 0;
+	ShadowKind = SCENE_Shadows;
+
 	if( UseMultitexture && Surface.LightMap!=NULL && Surface.MacroTexture==NULL )
 	{
 		// The texture and its light map in one pass. PF_Memorized stands
@@ -555,6 +641,7 @@ void UHardwareRenderDevice::DrawComplexSurface( FSceneNode* Frame, FSurfaceInfo&
 		SetTexture( 1, *Surface.LightMap, 0, 0 );
 		SetBlending( Surface.PolyFlags|PF_Memorized );
 		DWORD Clr = FColor(Stages[0].MaxColor * Stages[1].MaxColor).TrueColor() | 0xff000000;
+		ShadowData = Shadows;
 		INT n=0;
 		for( FSavedPoly* Poly=Facet.Polys; Poly; Poly=Poly->Next )
 		{
@@ -578,6 +665,7 @@ void UHardwareRenderDevice::DrawComplexSurface( FSceneNode* Frame, FSurfaceInfo&
 			}
 			StatPolys++;
 		}
+		ShadowData = 0;
 
 		// Masked textures: the later passes only where the first drew.
 		if( Surface.PolyFlags & PF_Masked )
@@ -629,6 +717,7 @@ void UHardwareRenderDevice::DrawComplexSurface( FSceneNode* Frame, FSurfaceInfo&
 			SetBlending( PF_Modulated );
 			SetTexture( 0, *Info, 0, 0 );
 			DWORD PassClr = UpdateModulation( ModulateThings, FinalColor, Stages[0].MaxColor );
+			ShadowData = Pass==1 ? Shadows : 0;
 			n = 0;
 			for( FSavedPoly* Poly=Facet.Polys; Poly; Poly=Poly->Next )
 			{
@@ -646,6 +735,7 @@ void UHardwareRenderDevice::DrawComplexSurface( FSceneNode* Frame, FSurfaceInfo&
 				}
 				StatPolys++;
 			}
+			ShadowData = 0;
 		}
 	}
 
@@ -804,10 +894,21 @@ void UHardwareRenderDevice::DrawGouraudPolygon( FSceneNode* Frame, FTextureInfo&
 	UBOOL DoFog = UseVertexFog && ((PolyFlags & (PF_RenderFog|PF_Translucent|PF_Modulated|PF_Blended|PF_Subtractive))==PF_RenderFog);
 	SetTexture( 0, Info, PolyFlags, 0 );
 	SetBlending( PolyFlags );
+
+	// The shadows traced on a mesh (PLAN.md M78), if Render gave its lights.
+	ShadowData = RayTracing ? TraceActorShadows( PolyFlags ) : 0;
+	ShadowKind = SCENE_MeshShadows;
+
+	// With light past the original's ceiling (PLAN.md M82), Render lights a
+	// mesh up to 2: the diffuse color stops at full, as before, and what is
+	// past it goes in Over, for the lit styles that multiply the texture.
+	OverbrightDraw = UnclampedLightMaps && !(PolyFlags & (PF_Blended|PF_Modulated));
 	FHardwareVertex* V = AddFan( NumPts );
 	for( INT i=0; i<NumPts; i++, V++ )
 	{
 		FTransTexture* P = Pts[i];
+		if( ShadowData )
+			LightTraceVertex( *V, *P );
 		V->RHW	= P->RZ * Frame->RProj.Z;
 		V->SX	= P->ScreenX + Frame->XB - 0.5f;
 		V->SY	= P->ScreenY + Frame->YB - 0.5f;
@@ -816,17 +917,42 @@ void UHardwareRenderDevice::DrawGouraudPolygon( FSceneNode* Frame, FTextureInfo&
 		V->V0	= P->V * Stages[0].VScale;
 		if( PolyFlags & PF_Blended )
 		{
+			// Lit past full (PLAN.md M82), it stops at full, as the
+			// original had it.
+			FVector Light = P->Light;
+			if( UnclampedLightMaps )
+				Light = FVector( Min(Light.X, 1.f), Min(Light.Y, 1.f), Min(Light.Z, 1.f) );
 			V->Diffuse = D3DColor
 			(
-				appRound(P->Light.X * Stages[0].MaxColor.X * BlendRatio * 255.f),
-				appRound(P->Light.Y * Stages[0].MaxColor.Y * BlendRatio * 255.f),
-				appRound(P->Light.Z * Stages[0].MaxColor.Z * BlendRatio * 255.f),
+				appRound(Light.X * Stages[0].MaxColor.X * BlendRatio * 255.f),
+				appRound(Light.Y * Stages[0].MaxColor.Y * BlendRatio * 255.f),
+				appRound(Light.Z * Stages[0].MaxColor.Z * BlendRatio * 255.f),
 				(INT)(BlendRatio * 255.f)
 			);
 		}
 		else if( PolyFlags & PF_Modulated )
 		{
 			V->Diffuse = D3DColor( 240, 240, 240, 255 );
+		}
+		else if( OverbrightDraw )
+		{
+			FVector Light( P->Light.X * Stages[0].MaxColor.X, P->Light.Y * Stages[0].MaxColor.Y, P->Light.Z * Stages[0].MaxColor.Z );
+			if( DoFog )
+				V->Specular	= D3DColor( appRound(P->Fog.X*255.f), appRound(P->Fog.Y*255.f), appRound(P->Fog.Z*255.f), 255 );
+			V->Diffuse = D3DColor
+			(
+				appRound(Min(Light.X, 1.f) * 255.f),
+				appRound(Min(Light.Y, 1.f) * 255.f),
+				appRound(Min(Light.Z, 1.f) * 255.f),
+				DoFog ? 120 : 255
+			);
+			V->Over = D3DColor
+			(
+				appRound(Clamp(Light.X - 1.f, 0.f, 1.f) * 255.f),
+				appRound(Clamp(Light.Y - 1.f, 0.f, 1.f) * 255.f),
+				appRound(Clamp(Light.Z - 1.f, 0.f, 1.f) * 255.f),
+				0
+			);
 		}
 		else if( DoFog )
 		{
@@ -850,6 +976,8 @@ void UHardwareRenderDevice::DrawGouraudPolygon( FSceneNode* Frame, FTextureInfo&
 			);
 		}
 	}
+	ShadowData = 0;
+	OverbrightDraw = 0;
 	unguard;
 }
 
@@ -1204,6 +1332,7 @@ void UHardwareRenderDevice::SetTexture( INT Stage, FTextureInfo& Info, DWORD Pol
 	{
 		Info.CacheMaxColor();
 		Tex->MaxColor = FColor(255,255,255,1);
+		Tex->HalfLight = UnclampedLightMaps && !Tex->BC1 && Info.Format!=TEXF_P8;
 		if( Info.Format==TEXF_P8 )
 		{
 			for( INT i=0; i<NUM_PAL_COLORS; i++ )
@@ -1253,12 +1382,17 @@ void UHardwareRenderDevice::SetTexture( INT Stage, FTextureInfo& Info, DWORD Pol
 			{
 				// Light and fog maps (and, as Direct3D's device had it, any
 				// other format): their 7 bits doubled, where they are used.
+				// With light past the original's ceiling (PLAN.md M82), Render
+				// lets the channels go on to 255, and they go up as they
+				// are, with half their light, which the shader doubles.
 				const DWORD* Src = (const DWORD*)Mip->DataPtr;
 				INT UClamp = Min( Info.UClamp, LevelU ), VClamp = Min( Info.VClamp, LevelV );
 				for( INT v=0; v<VClamp; v++ )
 				{
 					DWORD* Row = (DWORD*)(Dest + v*Pitch);
-					for( INT u=0; u<UClamp; u++ )
+					if( Tex->HalfLight )
+						appMemcpy( Row, Src + v*Info.USize, UClamp*sizeof(DWORD) );
+					else for( INT u=0; u<UClamp; u++ )
 						Row[u] = Src[v*Info.USize + u] * 2;
 				}
 			}
@@ -1279,6 +1413,15 @@ void UHardwareRenderDevice::SetTexture( INT Stage, FTextureInfo& Info, DWORD Pol
 	Stages[Stage].TextureCacheID	= Info.CacheID;
 	Stages[Stage].UseMips			= UseMipmapping && Info.NumMips>1;
 	unguard;
+}
+
+//
+// Whether Render lights past the original's ceiling, for this device to
+// draw (PLAN.md M82).
+//
+UBOOL UHardwareRenderDevice::UnclampedLighting()
+{
+	return UnclampedLightMaps;
 }
 
 /*-----------------------------------------------------------------------------

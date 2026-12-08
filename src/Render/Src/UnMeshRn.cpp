@@ -64,9 +64,20 @@ static inline INT Clip( FSceneNode* Frame, FTransTexture** Dest, FTransTexture**
 		}
 		if( Dot[j]*Dot[i]<0.0 )
 		{
+			FLOAT Alpha = Dot[j]/(Dot[j]-Dot[i]);
 			FTransTexture* T = Dest[DestNum] = New<FTransTexture>(GMem);
-			*T = FTransTexture( *Src[j] + (*Src[i]-*Src[j]) * (Dot[j]/(Dot[j]-Dot[i])) );
+			*T = FTransTexture( *Src[j] + (*Src[i]-*Src[j]) * Alpha );
 			T->Project( Frame );
+
+			// A device that traces shadows on the mesh (PLAN.md M78) lights
+			// each corner again, with its normal, which the cut corner has
+			// between the two it lies between.
+			if( URender::TracingScene( Frame ) )
+			{
+				const FPlane& A = Src[j]->Normal;
+				const FPlane& B = Src[i]->Normal;
+				T->Normal = FPlane( A.X + (B.X-A.X)*Alpha, A.Y + (B.Y-A.Y)*Alpha, A.Z + (B.Z-A.Z)*Alpha, A.W + (B.W-A.W)*Alpha );
+			}
 			DestNum++;
 		}
 	}
@@ -238,6 +249,50 @@ void DrawWireBox( FSceneNode* Frame, FVector Min, FVector Max, FPlane Color )
 	Frame->Viewport->RenDev->Draw3DLine( Frame, Color, LINE_DepthCued, FVector(Min.X,Max.Y,Max.Z), FVector(Min.X,Max.Y,Min.Z) );
 	Frame->Viewport->RenDev->Draw3DLine( Frame, Color, LINE_DepthCued, FVector(Min.X,Max.Y,Min.Z), FVector(Max.X,Max.Y,Min.Z) );
 	Frame->Viewport->RenDev->Draw3DLine( Frame, Color, LINE_DepthCued, FVector(Max.X,Min.Y,Max.Z), FVector(Min.X,Min.Y,Max.Z) );
+}
+
+/*------------------------------------------------------------------------------
+	Ray-traced shadows' meshes.
+------------------------------------------------------------------------------*/
+
+//
+// Whether a device traces shadows (PLAN.md M78) against the mesh being
+// drawn: one that is part of the level's scene.
+//
+static inline UBOOL TracingMesh( FSceneNode* Frame )
+{
+	return URender::TracingScene( Frame );
+}
+
+//
+// Gives such a device a mesh as Render has posed it: its vertices, back in
+// world space from the frame's, and its triangles.
+//
+static void TraceMesh( FSceneNode* Frame, AActor* Owner, FTransTexture* Samples, INT NumSamples, const FTraceTri* Tris, INT NumTris )
+{
+	guard(TraceMesh);
+	FMemMark Mark(GMem);
+	FVector* Verts = New<FVector>( GMem, NumSamples );
+	for( INT i=0; i<NumSamples; i++ )
+		Verts[i] = Samples[i].Point.TransformPointBy( Frame->Uncoords );
+	Frame->Viewport->RenDev->TraceMesh( Frame, Owner, Verts, NumSamples, Tris, NumTris );
+	Mark.Pop();
+	unguard;
+}
+
+//
+// The texture a mesh draws with its Index-th skin, as the frame's time has
+// it, for such a device to find the holes of a masked triangle: NULL for
+// none.
+//
+static UTexture* TraceSkin( FSceneNode* Frame, AActor* Owner, UMesh* Mesh, INT Index )
+{
+	if( Index<0 || Index>=Mesh->Textures.Num() )
+		return NULL;
+	UTexture* Texture = Mesh->GetTexture( Index, Owner );
+	if( Index<8 && Owner->MultiSkins[Index] && Owner->MultiSkins[Index]!=Texture )
+		Texture = Owner->MultiSkins[Index];
+	return Texture ? Texture->Get( Frame->Viewport->CurrentTime ) : NULL;
 }
 
 /*------------------------------------------------------------------------------
@@ -454,6 +509,34 @@ void URender::DrawMesh
 		return;
 	}
 
+	// A device that traces shadows takes every triangle, seen or not.
+	if( TracingMesh( Frame ) )
+	{
+		FTraceTri* Tris = New<FTraceTri>( GMem, Mesh->Tris.Num() );
+		for( INT i=0; i<Mesh->Tris.Num(); i++ )
+		{
+			FMeshTri& Tri     = Mesh->Tris(i);
+			Tris[i].iVertex[0] = Tri.iVertex[0];
+			Tris[i].iVertex[1] = Tri.iVertex[1];
+			Tris[i].iVertex[2] = Tri.iVertex[2];
+			Tris[i].PolyFlags  = ExtraFlags | Tri.PolyFlags;
+			Tris[i].Texture    = NULL;
+
+			// A masked one's texture, which it is drawn with unless it is
+			// mapped from its surroundings.
+			if( (Tris[i].PolyFlags & (PF_Masked|PF_Environment))==PF_Masked )
+			{
+				Tris[i].Texture = TraceSkin( Frame, Owner, Mesh, Tri.TextureIndex );
+				for( INT v=0; v<3; v++ )
+				{
+					Tris[i].U[v] = Tri.Tex[v].U / 256.f;
+					Tris[i].V[v] = Tri.Tex[v].V / 256.f;
+				}
+			}
+		}
+		TraceMesh( Frame, Owner, Samples, Mesh->FrameVerts, Tris, Mesh->Tris.Num() );
+	}
+
 	// Find the visible triangles.
 	INT VisibleTriangles = 0;
 	HasSpecialCoords = 0;
@@ -555,6 +638,10 @@ void URender::DrawMesh
 		STAT(clock(GStat.MeshLightSetupTime));
 		ExtraFlags |= GLightManager->SetupForActor( Frame, Owner, LeafLights, Volumetrics );
 		STAT(unclock(GStat.MeshLightSetupTime));
+
+		// A device that traces shadows takes them off the mesh, by its lights.
+		if( TracingMesh( Frame ) )
+			GLightManager->TraceActor( Owner );
 
 		// Light the vertices.
 		guardSlow(Light);
@@ -1193,6 +1280,14 @@ void URender::PrepareProjectedShadow( FDynamicSprite* Sprite, FSceneNode* Frame,
 
 	if( !Owner || Frame->Viewport->RenDev->SpanBased || (Owner->MultiMesh && !Owner->Texture) )
 		return;
+
+	// A device that traces shadows (PLAN.md M78) casts them itself, from
+	// every light, in place of this one.
+	if( Frame->Viewport->RenDev->TracesShadows() )
+	{
+		ShadowsWereOff = 1;
+		return;
+	}
 	if( !((UClient*)Frame->Viewport->GetOuter())->ProjectedShadows )
 	{
 		ShadowsWereOff = 1;

@@ -57,6 +57,7 @@ public:
 	BYTE*		ShadowBits;
 	UBOOL		IsVolumetric;
 	UBOOL		IsDistanceFog;			// Its illumination scales what is there.
+	UBOOL		HiddenFromActor;		// The Bsp hides it from the actor's centre; it lights the actor in full for a device that traces its shadows.
 
 	// Where on the map it can be.
 	INT			MinU, MaxU, MinV, MaxV;
@@ -94,6 +95,7 @@ public:
 	void SetupForSurf( FSceneNode* Frame, FCoords& FacetCoords, FBspDrawList* Draw, FTextureInfo*& LightMap, FTextureInfo*& FogMap, UBOOL Merged );
 	void FinishSurf();
 	void FinishActor();
+	void TraceActor( AActor* Owner );
 	FLOAT FindBrightest( FVector Location, AActor*& Last );
 	FPlane Light( FTransSample& Point, DWORD PolyFlags );
 	FPlane Fog( FTransSample& Point, DWORD PolyFlags );
@@ -150,6 +152,8 @@ public:
 	static FILTER_TAB		FilterTab[128];
 	static BYTE				ByteFog[0x4000];
 	static AActor*			Actor;
+	static UBOOL			TracingActor;	// A device traces the shadows on the mesh being drawn (TraceActor).
+	static UBOOL			Unclamped;		// The device draws light past the original's ceiling (PLAN.md M82).
 	static const FLocalEffectEntry Effects[LE_MAX];
 
 	// Cache items in use.
@@ -191,6 +195,8 @@ INT								FLightManager::iSurf;
 FLOAT							FLightManager::SurfTime;
 BYTE							FLightManager::ByteFog[0x4000];
 AActor*							FLightManager::Actor;
+UBOOL							FLightManager::TracingActor;
+UBOOL							FLightManager::Unclamped;
 INT								FLightManager::TemporaryTablesBuilt;
 FLOAT							FLightManager::LightDist[4096];
 FMemCache::FCacheItem*			FLightManager::ItemsToUnlock[MAX_UNLOCKED_ITEMS];
@@ -483,11 +489,13 @@ FPlane FLightManager::Light( FTransSample& Point, DWORD PolyFlags )
 	}
 	else Color = FPlane(0.5,0.5,0.5,0);
 
-	// Ambient.
+	// Ambient, up to full, or with light past the original's ceiling
+	// (PLAN.md M82) twice that.
 	FLOAT Scale = Diffuse * 1.4;
-	Color.X = Min( Color.X * Scale + AmbientVector.X, 1.f );
-	Color.Y = Min( Color.Y * Scale + AmbientVector.Y, 1.f );
-	Color.Z = Min( Color.Z * Scale + AmbientVector.Z, 1.f );
+	FLOAT Top	= Unclamped ? 2.f : 1.f;
+	Color.X = Min( Color.X * Scale + AmbientVector.X, Top );
+	Color.Y = Min( Color.Y * Scale + AmbientVector.Y, Top );
+	Color.Z = Min( Color.Z * Scale + AmbientVector.Z, Top );
 
 	// Highlight it in the editor.
 	if( (PolyFlags & PF_Selected) && GIsEditor )
@@ -547,6 +555,20 @@ static inline DWORD AddSaturatedSigned( DWORD A, DWORD B )
 	return Result;
 }
 
+// The same, each sum held to 0..255, for light past the original's ceiling
+// (PLAN.md M82): the light map's channels go on to twice what they stopped
+// at.
+static inline DWORD AddSaturatedUnsigned( DWORD A, DWORD B )
+{
+	DWORD Result = 0;
+	for( INT Shift=0; Shift<32; Shift+=8 )
+	{
+		INT Sum = (INT)((A >> Shift) & 255) + (INT)((B >> Shift) & 255);
+		Result |= (DWORD)Min( Sum, 255 ) << Shift;
+	}
+	return Result;
+}
+
 // A color scaled by a fog color, channel by channel, as the original's MMX
 // did it: each byte widened to 16 bits by repeating it (x*257), the two
 // multiplied as signed words keeping the high word, shifted down by 6 and
@@ -560,6 +582,22 @@ static inline DWORD ScaleByFog( DWORD Color, DWORD Fog )
 		SWORD B    = (SWORD)(((Fog   >> Shift) & 255) * 257);
 		_WORD High = (_WORD)(((INT)A * (INT)B) >> 16);
 		Result |= (DWORD)Min( High >> 6, 255 ) << Shift;
+	}
+	return Result;
+}
+
+// The same for a light map whose channels go past 127 (PLAN.md M82), which
+// the signed words would take as negative: the color's bytes are taken
+// whole. Where they are 127 or less, it gives what ScaleByFog gives.
+static inline DWORD ScaleByFogUnsigned( DWORD Color, DWORD Fog )
+{
+	DWORD Result = 0;
+	for( INT Shift=0; Shift<32; Shift+=8 )
+	{
+		INT A	 = (INT)(((Color >> Shift) & 255) * 257);
+		SWORD B	 = (SWORD)(((Fog >> Shift) & 255) * 257);
+		INT High = (INT)(((SQWORD)A * (INT)B) >> 16);
+		Result |= (DWORD)Clamp( (INT)(_WORD)High >> 6, 0, 255 ) << Shift;
 	}
 	return Result;
 }
@@ -620,7 +658,9 @@ void FLightManager::Merge( FTextureInfo& Tex, BYTE Effect, INT Key, FLightInfo* 
 			INT   Index = NewSrc[Skip+j];
 			if( j>=First && ((j-First) & 1) )
 				Index = Min( Index+1, 255 );
-			Dest[Skip+j] = AddSaturatedSigned( GET_COLOR_DWORD(Palette[Index]), Stream[Skip+j] );
+			Dest[Skip+j] = Unclamped
+				?	AddSaturatedUnsigned( GET_COLOR_DWORD(Palette[Index]), Stream[Skip+j] )
+				:	AddSaturatedSigned( GET_COLOR_DWORD(Palette[Index]), Stream[Skip+j] );
 		}
 
 		Src    += Tex.UClamp;
@@ -653,7 +693,9 @@ void FLightManager::MergeDistanceFog( FTextureInfo& Tex, BYTE Effect, INT Key, F
 	{
 		for( INT j=Info->MinU; j<Info->MaxU; j++ )
 		{
-			Dest[j] = ScaleByFog( Stream[j], GET_COLOR_DWORD(Palette[Src[j]]) );
+			Dest[j] = Unclamped
+				?	ScaleByFogUnsigned( Stream[j], GET_COLOR_DWORD(Palette[Src[j]]) )
+				:	ScaleByFog( Stream[j], GET_COLOR_DWORD(Palette[Src[j]]) );
 		}
 		Src    += Tex.UClamp;
 		Stream += Tex.USize;
@@ -1307,11 +1349,15 @@ void FLightInfo::ComputeFromActor( FTextureInfo* Map, FSceneNode* Frame )
 			INT FixR = 0; INT FixDR=appFloor(FloatColor.X*65536.0);
 			INT FixG = 0; INT FixDG=appFloor(FloatColor.Y*65536.0);
 			INT FixB = 0; INT FixDB=appFloor(FloatColor.Z*65536.0);
+			// Each entry stops at 127, or with light past the original's
+			// ceiling (PLAN.md M82) at 255, twice as bright; a distance
+			// fog's, which scales the light map, stays as it was.
+			INT Top = FLightManager::Unclamped && Actor->LightEffect!=LE_DistanceFog ? 255 : 127;
 			for( INT i=0; i<256; i++ )
 			{
-				Palette[i].B = Min(Unfix(FixR),127); FixR+=FixDR;
-				Palette[i].G = Min(Unfix(FixG),127); FixG+=FixDG;
-				Palette[i].R = Min(Unfix(FixB),127); FixB+=FixDB;
+				Palette[i].B = Min(Unfix(FixR),Top); FixR+=FixDR;
+				Palette[i].G = Min(Unfix(FixG),Top); FixG+=FixDG;
+				Palette[i].R = Min(Unfix(FixB),Top); FixB+=FixDB;
 				Palette[i].A = 255;
 			}
 		}
@@ -1426,6 +1472,7 @@ void FLightManager::SetupForSurf
 	Level						= Frame->Level;
 	INT iLightMap				= Level->Model->Surfs(Draw->iSurf).iLightMap;
 	LevelInfo					= Level->GetLevelInfo();
+	Unclamped					= Frame->Viewport->RenDev->UnclampedLighting();
 	Zone						= NULL;
 	TemporaryTablesBuilt		= 0;	
 	FBspSurf& Surf				= Level->Model->Surfs(Draw->iSurf);
@@ -1446,6 +1493,7 @@ void FLightManager::SetupForSurf
 	OutLightMap					= &LightMap;
 	SurfTime					= Surf.LightTime;
 	iSurf						= Draw->iSurf;
+	AMover* SurfMover			= Mover;
 
 	// Find the lights.
 	if( !Mover || !Mover->bDynamicLightMover )
@@ -1492,10 +1540,30 @@ void FLightManager::SetupForSurf
 			{
 				LastLight->Actor = Volumetrics->Actor;
 				LastLight->Opt   = ALO_NotLight;
+				LastLight->HiddenFromActor = 0;
 				LastLight++;
 			}
 		}
 		unguard;
+	}
+
+	// A device that traces shadows (PLAN.md M78) takes them off the light
+	// map's lights where something stands in their way: it is told which
+	// lights those are, and which have the Bsp's shadows in the map already.
+	if( Frame->Viewport->RenDev->TracesShadows() )
+	{
+		FTraceSurfLight* Lights = New<FTraceSurfLight>( GMem, LastLight-FirstLight );
+		INT NumLights = 0;
+		for( FLightInfo* Info=FirstLight; Info<LastLight; Info++ )
+		{
+			if( Info->Opt!=ALO_NotLight )
+			{
+				Lights[NumLights].Actor	= Info->Actor;
+				Lights[NumLights].Baked	= Info->ShadowBits!=NULL;
+				NumLights++;
+			}
+		}
+		Frame->Viewport->RenDev->TraceSurface( Frame, SurfMover, Draw->iZone, Lights, NumLights );
 	}
 
 	// Fog.
@@ -1860,6 +1928,7 @@ UBOOL FLightManager::AddLight( AActor* Actor, AActor* Light )
 	LastLight->Actor        = Light;
 	LastLight->IsVolumetric = 0;
 	LastLight->ShadowBits   = NULL;
+	LastLight->HiddenFromActor = 0;
 	if( Light->bLightChanged )
 		StaticLightingChanged = 1;
 	LastLight++;
@@ -1912,6 +1981,7 @@ DWORD FLightManager::SetupForActor( FSceneNode* InFrame, AActor* InActor, FVolAc
 	Frame     = InFrame;
 	Level	  = Frame->Level;
 	LevelInfo = Level->GetLevelInfo();
+	Unclamped = Frame->Viewport->RenDev->UnclampedLighting();
 	Actor     = InActor;
 	Zone	  = Actor->Region.Zone ? Actor->Region.Zone : LevelInfo;
 	MapCoords = NULL;
@@ -1997,12 +2067,18 @@ DWORD FLightManager::SetupForActor( FSceneNode* InFrame, AActor* InActor, FVolAc
 		Sort( Consider, NumConsider );
 
 		// Lights fade in and out as they become visible or hidden. Each is
-		// traced every so many frames.
+		// traced every so many frames. A device that traces shadows against
+		// the mesh (PLAN.md M78) is given, as well, the lights hidden from
+		// its centre that would otherwise count: they light it in full, and
+		// the device takes them off where they are hidden, pixel by pixel,
+		// or all of them if it doesn't trace them. (Shadows can take off only
+		// light that was put on.)
+		UBOOL Traced = URender::TracingScene( Frame );
 		INT NumStaticVisible=0, NumRealVisible=0, Threshold=-1;
 		guardSlow(TraceVis);
 		for( INT i=0; i<NumConsider; i++ )
 		{
-			UBOOL IsVisible;
+			UBOOL IsVisible, Hidden=0;
 			if( Consider[i]->LightingTag<Threshold || (Consider[i]->bStatic ? NumStaticVisible : NumRealVisible)>=DesiredActorLights )
 			{
 				IsVisible = 0;
@@ -2017,10 +2093,12 @@ DWORD FLightManager::SetupForActor( FSceneNode* InFrame, AActor* InActor, FVolAc
 				IsVisible = Level->Model->LineCheck( Hit, NULL, Consider[i]->Location, Actor->Location, FVector(0,0,0), 0 );
 				if( IsVisible && FirstSeeActor )
 					Consider[i]->SpecialTag = 255;
+				Hidden = !IsVisible;
 			}
 			else
 			{
 				IsVisible = (Consider[i]->SpecialTag&1);
+				Hidden = !IsVisible;
 			}
 
 			if( Consider[i]->LightEffect == LE_DistanceFog )
@@ -2038,8 +2116,10 @@ DWORD FLightManager::SetupForActor( FSceneNode* InFrame, AActor* InActor, FVolAc
 			else
 			{
 				Consider[i]->SpecialTag = Max( Consider[i]->SpecialTag-Delta, 0 ) & ~1;
-				if( Consider[i]->SpecialTag>0 )
-					AddLight( Actor, Consider[i] );
+				FLightInfo* Added = LastLight;
+				UBOOL WasAdded = Consider[i]->SpecialTag>0 && AddLight( Actor, Consider[i] );
+				if( Hidden && Traced && Consider[i]->LightEffect!=LE_DistanceFog && (WasAdded || AddLight( Actor, Consider[i] )) )
+					Added->HiddenFromActor = 1;
 			}
 		}
 		unguardSlow;
@@ -2071,6 +2151,7 @@ DWORD FLightManager::SetupForActor( FSceneNode* InFrame, AActor* InActor, FVolAc
 			{
 				LastLight->Actor = Volumetrics->Actor;
 				LastLight->Opt   = ALO_NotLight;
+				LastLight->HiddenFromActor = 0;
 				STAT(GStat.MeshVtricCount++);
 				LastLight++;
 			}
@@ -2083,7 +2164,7 @@ DWORD FLightManager::SetupForActor( FSceneNode* InFrame, AActor* InActor, FVolAc
 		for( FLightInfo* Light=FirstLight; Light<LastLight; Light++ )
 		{
 			Light->ComputeFromActor( NULL, Frame );
-			Light->FloatColor *= Light->Actor->SpecialTag/255.0;
+			Light->FloatColor *= (Light->HiddenFromActor ? 255 : Light->Actor->SpecialTag)/255.0;
 			if( Light->IsVolumetric )
 				*LastVtric++ = Light;
 		}
@@ -2101,10 +2182,158 @@ void FLightManager::FinishActor()
 {
 	guard(FLightManager::FinishActor);
 
+	// A device that traced the mesh's shadows is done with it.
+	if( TracingActor )
+	{
+		Frame->Viewport->RenDev->TraceActor( Frame, NULL );
+		TracingActor = 0;
+	}
+
 	Mark.Pop();
 	while( TopItemToUnlock > &ItemsToUnlock[0])
 		(*--TopItemToUnlock)->Unlock();
 
+	unguard;
+}
+
+/*-----------------------------------------------------------------------------
+	Ray-traced shadows' lights.
+-----------------------------------------------------------------------------*/
+
+//
+// Gives a device that traces shadows (PLAN.md M78) the lights SetupForActor
+// found for a mesh of the level, as Light lights its vertices with them, so
+// that it can take off, pixel by pixel, the share of those that something
+// stands in front of. FinishActor tells it the mesh is done.
+//
+void FLightManager::TraceActor( AActor* Owner )
+{
+	guard(FLightManager::TraceActor);
+	FTraceActorLight* Lights = New<FTraceActorLight>( GMem, Max<INT>(LastLight-FirstLight,1) );
+	INT NumLights = 0;
+	for( FLightInfo* Info=FirstLight; Info<LastLight; Info++ )
+	{
+		// Those Light adds up: not the volumetric ones, nor distance fog.
+		if( Info->Opt==ALO_NotLight || Info->Effect.SpatialFxFunc==spatial_DistanceFog )
+			continue;
+		FTraceActorLight& L = Lights[NumLights++];
+		L.Actor		= Info->Actor;
+		L.Location	= Info->Location;
+		L.Color		= Info->FloatColor;
+		L.Radius	= Info->Radius;
+		L.Hidden	= Info->HiddenFromActor;
+	}
+	FTraceActor T;
+	T.Actor		= Owner;
+	T.Ambient	= AmbientVector;
+	T.Scale		= Diffuse * 1.4f;
+	T.Specular	= Actor->Specular;
+	T.Lights	= Lights;
+	T.NumLights	= NumLights;
+	Frame->Viewport->RenDev->TraceActor( Frame, &T );
+	TracingActor = 1;
+	unguard;
+}
+
+//
+// Where a light's animated effect is at the level's time, for the device's
+// shader, which lights as UnLight.cpp's spatial functions do (PLAN.md
+// M81): what they add to an angle or to a SinTab index for the time,
+// brought back into a range a float holds well. The angles repeat every
+// turn, and the table every 65536.
+//
+static FLOAT TracePhase( AActor* Light, BYTE Effect, DOUBLE Time )
+{
+	switch( Effect )
+	{
+		case LE_Searchlight:
+		{
+			// spatial_SearchLight's offset, which is taken modulo 8 pi with
+			// the angle (-4 pi to 4 pi) added: kept at least 4 pi, so that
+			// the sum's sign, and with it the remainder, is the same.
+			DOUBLE Offset = Light->LightPhase*(PI/32.0) + 2.0*PI;
+			if( Light->LightPeriod )
+				Offset += 35.0*Time/Light->LightPeriod;
+			if( Offset>=4.0*PI )
+				Offset = 4.0*PI + fmod( Offset - 4.0*PI, 8.0*PI );
+			return (FLOAT)Offset;
+		}
+		case LE_Rotor:
+			return (FLOAT)fmod( 3.5*Time, 2.0*PI );
+		case LE_Disco:
+		case LE_Interference:
+			return (FLOAT)fmod( 5.0*Time, 2.0*PI );
+		case LE_SlowWave:
+			return (FLOAT)fmod( 1024.0*35.0*Time, 65536.0 );
+		case LE_FastWave:
+			return (FLOAT)fmod( 2048.0*35.0*Time, 65536.0 );
+		case LE_Shock:
+			return (FLOAT)fmod( 16.0*4000.0*Time, 65536.0 );
+		default:
+			return 0.f;
+	}
+}
+
+//
+// Gives a device that traces shadows (PLAN.md M78) the frame's level and
+// the lights in it, with the colors and brightness FLightInfo would light
+// with now, each of the kind AddLight makes it.
+//
+void URender::TraceScene( FSceneNode* Frame )
+{
+	guard(URender::TraceScene);
+	FMemMark Mark(GMem);
+	ULevel* Level  = Frame->Level;
+	DOUBLE Time	   = Level->GetLevelInfo()->TimeSeconds;
+	UBOOL Realtime = (Frame->Viewport->Actor->ShowFlags & SHOW_PlayerCtrl)!=0;
+	FTraceLight* Lights = New<FTraceLight>( GMem, Level->Actors.Num() );
+	INT NumLights = 0;
+	for( INT i=0; i<Level->Actors.Num(); i++ )
+	{
+		// What AddLight takes, but for the effects that light nothing
+		// themselves (bump maps, distance fog).
+		AActor* Light = Level->Actors(i);
+		if
+		(	!Light
+		||	Light->bDeleteMe
+		||	Light->LightType==LT_None
+		||	Light->LightBrightness==0
+		||	Light->bIsGhost
+		||	Light->LightEffect==LE_OmniBumpMap
+		||	Light->LightEffect==LE_DistanceFog )
+			continue;
+
+		FTraceLight& T = Lights[NumLights++];
+		T.Actor		 = Light;
+		T.Location	 = Light->Location;
+		T.Direction	 = Light->GetViewRotation().Vector();
+		T.Radius	 = Light->WorldLightRadius();
+		T.Effect	 = Light->LightEffect<LE_MAX ? Light->LightEffect : LE_None;
+		T.Cone		 = Light->LightCone;
+		T.SpecialLit = Light->bSpecialLit;
+		T.Phase		 = TracePhase( Light, T.Effect, Time );
+
+		// The color, as ComputeFromActor has it.
+		FLOAT Brightness = Light->LightBrightness/255.f;
+		GlobalLighting( Realtime, Light, Brightness, T.Color );
+		T.Color *= Brightness * Light->Level->Brightness;
+
+		// The kind, as AddLight has it for a surface of the level.
+		UBOOL IsTrigger = !Light->bStatic && Light->IsA(ATriggerLight::StaticClass());
+		const FLocalEffectEntry& Effect = FLightManager::Effects[T.Effect];
+		if( !IsTrigger && (Light->bDynamicLight || !(Light->bStatic || Light->bNoDelete)) )
+			T.Kind = TRACELIGHT_Moving;
+		else if
+		(	(Light->bStatic || IsTrigger)
+		&&	Light->LightType==LT_Steady
+		&&	!Effect.IsSpatialDynamic
+		&&	!Effect.IsMergeDynamic )
+			T.Kind = TRACELIGHT_Static;
+		else
+			T.Kind = TRACELIGHT_Dynamic;
+	}
+	Frame->Viewport->RenDev->TraceScene( Frame, Lights, NumLights );
+	Mark.Pop();
 	unguard;
 }
 
