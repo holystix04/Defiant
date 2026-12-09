@@ -218,10 +218,16 @@ static FString DeviceSection( UViewport* Viewport )
 	return Viewport->RenDev ? Viewport->RenDev->GetClass()->GetPathName() : FString();
 }
 
-static UBOOL GetFlag( UObject* Object, const TCHAR* Name )
+//
+// Use Reverb, as the audio code reads it: the whole of its UBOOL. The bit
+// its property names is no use here: Miles' bools each have a word of their
+// own, but their bits are numbered as if they shared one (Use Reverb's is
+// 64), and the audio code stores 1 there when it turns reverb on.
+//
+static UBOOL UseReverbOn( UAudioSubsystem* Audio )
 {
-	UBoolProperty* Property = Object ? FindField<UBoolProperty>( Object->GetClass(), Name ) : NULL;
-	return Property && (*(BITFIELD*)((BYTE*)Object + Property->Offset) & Property->BitMask);
+	UBoolProperty* Property = Audio ? FindField<UBoolProperty>( Audio->GetClass(), TEXT("UseReverb") ) : NULL;
+	return Property && *(BITFIELD*)((BYTE*)Audio + Property->Offset)!=0;
 }
 
 //
@@ -269,7 +275,7 @@ static UBOOL ReadSetting( UViewport* Viewport, const FSetting& S, FString& Value
 				return 0;
 			FStringOutputDevice Provider;
 			Audio->Exec( TEXT("GetCurrentSoundProvider"), Provider );
-			Value = appStricmp( *Provider, ReverbProvider )==0 && GetFlag( Audio, TEXT("UseReverb") ) ? TEXT("True") : TEXT("False");
+			Value = appStricmp( *Provider, ReverbProvider )==0 && UseReverbOn( Audio ) ? TEXT("True") : TEXT("False");
 			return 1;
 		}
 	}
@@ -325,9 +331,11 @@ static void WriteSetting( UViewport* Viewport, const FSetting& S, const TCHAR* V
 			UBoolProperty* Property = Audio ? FindField<UBoolProperty>( Audio->GetClass(), TEXT("UseReverb") ) : NULL;
 			if( !Property )
 				return;
+			// Off clears the whole word, which may hold 1 rather than the
+			// property's bit (UseReverbOn).
 			UBOOL On = appStricmp( Value, TEXT("True") )==0;
 			BITFIELD& Bits = *(BITFIELD*)((BYTE*)Audio + Property->Offset);
-			Bits = On ? (Bits | Property->BitMask) : (Bits & ~Property->BitMask);
+			Bits = On ? (Bits | Property->BitMask) : 0;
 			FStringOutputDevice Ignored;
 			Audio->Exec( *FString::Printf( TEXT("SetSoundProvider %s"), On ? ReverbProvider : PlainProvider ), Ignored );
 			Audio->PostEditChange();
