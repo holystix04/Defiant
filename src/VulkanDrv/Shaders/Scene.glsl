@@ -15,6 +15,7 @@ const uint SCENE_SoftShadows		= 512u;	// With either, its lights are spheres, an
 const uint SCENE_HalfLight0		= 1024u;	// Stage 0's texture is a light or fog map with half its light, to go past full (PLAN.md M82).
 const uint SCENE_HalfLight1		= 2048u;	// Stage 1's is.
 const uint SCENE_Overbright		= 4096u;	// The vertex's Over adds to the diffuse color (PLAN.md M82).
+const uint SCENE_AlphaToCoverage	= 8192u;	// With SCENE_AlphaTest, the alpha is sharpened into coverage rather than tested (PLAN.md M87).
 
 layout(push_constant) uniform SceneConstants
 {

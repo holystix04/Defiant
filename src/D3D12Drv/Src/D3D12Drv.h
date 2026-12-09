@@ -122,6 +122,9 @@ class UD3D12RenderDevice : public UHardwareRenderDevice
 	ID3D12RootSignature*	SceneSignature;
 	ID3D12RootSignature*	PresentSignature;
 	TMap<DWORD,ID3D12PipelineState*> ScenePipelines;
+	ID3D12PipelineLibrary*	PipelineLibrary;	// Kept in System/D3D12Drv.cache, where the driver has one (PLAN.md M88).
+	TArray<BYTE>			PipelineBlob;		// What it was made from, which it reads from as long as it lives.
+	TArray<BYTE>			PipelineIdentity;	// The adapter's, which the file must have been made with.
 	ID3D12PipelineState*	PresentPipeline;
 	ID3D12PipelineState*	BoundPipeline;
 
@@ -156,6 +159,8 @@ class UD3D12RenderDevice : public UHardwareRenderDevice
 	void CreateFrameImages();
 	void DestroyFrameImages();
 	ID3D12PipelineState* GetScenePipeline( DWORD Key );
+	void LoadPipelines();
+	void SavePipelines();
 	ID3D12Resource* CreateBuffer( D3D12_HEAP_TYPE Heap, UINT64 Size, D3D12_RESOURCE_STATES State );
 	INT AllocateSrv();
 	D3D12_CPU_DESCRIPTOR_HANDLE CpuHandle( ID3D12DescriptorHeap* Heap, UINT Size, INT Slot );

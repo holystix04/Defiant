@@ -26,6 +26,7 @@ static const uint SCENE_Fog					= 32u;	// Table fog.
 static const uint SCENE_HalfLight0			= 1024u;	// Stage 0's texture is a light or fog map with half its light, to go past full (PLAN.md M82).
 static const uint SCENE_HalfLight1			= 2048u;	// Stage 1's is.
 static const uint SCENE_Overbright			= 4096u;	// The vertex's Over adds to the diffuse color (PLAN.md M82).
+static const uint SCENE_AlphaToCoverage		= 8192u;	// With SCENE_AlphaTest, the alpha is sharpened into coverage rather than tested (PLAN.md M87).
 
 Texture2D		Texture0 : register(t0);
 SamplerState	Sampler0 : register(s0);
@@ -134,9 +135,19 @@ float4 PSMain( FPixel In ) : SV_Target
 	if( (Flags & SCENE_Specular)!=0u )
 		Color.rgb = min( Color.rgb + In.Specular.rgb, 1.0 );
 
-	// The alpha test: greater than 127.
-	if( (Flags & SCENE_AlphaTest)!=0u && !(Color.a > 127.0/255.0) )
-		discard;
+	// The alpha test: greater than 127. With alpha to coverage (PLAN.md
+	// M87), the pixel is kept and its alpha sharpened round the same
+	// threshold instead, so that its coverage goes from none to full over
+	// about a pixel, half covered where the test cut. Where the alpha has
+	// no slope (point-filtered textures) it stays a hard cut.
+	float AlphaSlope = fwidth( Color.a );
+	if( (Flags & SCENE_AlphaTest)!=0u )
+	{
+		if( (Flags & SCENE_AlphaToCoverage)!=0u )
+			Color.a = saturate( (Color.a - 127.5/255.0) / max(AlphaSlope, 1.0/4096.0) + 0.5 );
+		else if( !(Color.a > 127.0/255.0) )
+			discard;
+	}
 
 	// Linear table fog.
 	if( (Flags & SCENE_Fog)!=0u )

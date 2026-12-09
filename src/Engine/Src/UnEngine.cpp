@@ -239,6 +239,28 @@ UBOOL UEngine::InputEvent( UViewport* Viewport, EInputKey iKey, EInputAction Sta
 {
 	guard(UEngine::InputEvent);
 
+	// The settings overlay, while open, takes everything before the
+	// console. The input system must still see a key go up.
+	if( GSettingsOverlay.InputEvent( Viewport, iKey, State, Delta ) )
+	{
+		if( State == IST_Release )
+			Viewport->Input->PreProcess( iKey, State, Delta );
+		return 1;
+	}
+
+	// A key bound to it (F7 and the gamepad's Back, as the launcher binds
+	// them) opens it in the menus too, where the console would take the key.
+	if
+	(	State == IST_Press
+	&&	!GHarness.Active
+	&&	Viewport->Input
+	&&	(DWORD)iKey<IK_MAX
+	&&	appStricmp( *Viewport->Input->Bindings[iKey], TEXT("Settings") )==0 )
+	{
+		GSettingsOverlay.Open( Viewport );
+		return 1;
+	}
+
 	// In the old menus, take the keys for yes and no as Y and N.
 	if
 	(	Viewport->Console

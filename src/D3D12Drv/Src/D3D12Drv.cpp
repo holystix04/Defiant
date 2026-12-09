@@ -73,9 +73,9 @@ void UD3D12RenderDevice::ApplyState( const FHardwareDrawState& S )
 	guard(UD3D12RenderDevice::ApplyState);
 	DWORD Key
 	=	S.PipelineKey
-	|	(S.ZWrite ? 1<<8 : 0)
-	|	((S.ZFunc & 7) << 9)
-	|	(Clamp(S.ZBias,0,31) << 12);
+	|	(S.ZWrite ? 1<<16 : 0)
+	|	((S.ZFunc & 7) << 17)
+	|	(Clamp(S.ZBias,0,31) << 20);
 	ID3D12PipelineState* Pipeline = GetScenePipeline( Key );
 	if( Pipeline!=BoundPipeline )
 		DrawCommands->SetPipelineState( Pipeline );

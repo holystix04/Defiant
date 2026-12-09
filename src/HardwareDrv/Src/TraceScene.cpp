@@ -1029,6 +1029,11 @@ void UHardwareRenderDevice::TraceLevelGone( ULevel* Level )
 		if( RayTracing )
 			ReleaseTraceLevel();
 	}
+
+	// The map is left: the pipelines it needed are kept, if any were new,
+	// so that a crash later doesn't lose them (PLAN.md M88).
+	if( NewPipelines )
+		SavePipelines();
 	unguard;
 }
 

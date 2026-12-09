@@ -6,6 +6,7 @@
 #include "EnginePrivate.h"
 
 ENGINE_API FFrameMetrics GFrameMetrics;
+ENGINE_API UBOOL GDrawOverlays = 1;
 
 // How often the overlay's figures change, in seconds: often enough to follow
 // the game, seldom enough to read.

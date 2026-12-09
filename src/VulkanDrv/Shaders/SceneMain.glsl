@@ -103,9 +103,19 @@ void main()
 	if( (C.Flags & SCENE_Specular)!=0u )
 		Color.rgb = min( Color.rgb + Specular.rgb, 1.0 );
 
-	// The alpha test: greater than 127.
-	if( (C.Flags & SCENE_AlphaTest)!=0u && !(Color.a > 127.0/255.0) )
-		discard;
+	// The alpha test: greater than 127. With alpha to coverage (PLAN.md
+	// M87), the pixel is kept and its alpha sharpened round the same
+	// threshold instead, so that its coverage goes from none to full over
+	// about a pixel, half covered where the test cut. Where the alpha has
+	// no slope (point-filtered textures) it stays a hard cut.
+	float AlphaSlope = fwidth( Color.a );
+	if( (C.Flags & SCENE_AlphaTest)!=0u )
+	{
+		if( (C.Flags & SCENE_AlphaToCoverage)!=0u )
+			Color.a = clamp( (Color.a - 127.5/255.0) / max(AlphaSlope, 1.0/4096.0) + 0.5, 0.0, 1.0 );
+		else if( !(Color.a > 127.0/255.0) )
+			discard;
+	}
 
 	// Linear table fog.
 	if( (C.Flags & SCENE_Fog)!=0u )

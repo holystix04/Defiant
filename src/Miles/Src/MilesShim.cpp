@@ -9,7 +9,11 @@
 	  Fast 2D Positional Audio", which pans by position and has no room
 	  effects (AIL_3D_room_type -1). The game works out the attenuation by
 	  distance itself, and gives positions relative to the listener, so the
-	  shim only pans them;
+	  shim only pans them. The shim's first provider is that one; its
+	  second has room effects as EAX's did (PLAN.md M84): a reverb of the
+	  room type the game sets (Reverb.h), which each 3D sample feeds at its
+	  effects level, and obstruction, which muffles a sample's direct
+	  sound;
 	- streams: music read from MP3 files.
 
 	Each becomes a miniaudio sound playing from decoded 16-bit PCM, or, for
@@ -24,6 +28,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include "Reverb.h"		// Before Core.h, whose clock macro the standard headers it takes would trip on.
 #include "Core.h"
 #include "MilesApi.h"
 
@@ -46,15 +51,31 @@ static void SetError( const char* Fmt, ... )
 	va_end( Args );
 }
 
-// The one 3D provider, and the two filters.
+// The 3D providers, without and with room effects, and the two filters.
+// The first is the one the game opens when its ini names none of them.
 enum
 {
 	PROVIDER_Positional	= 1,
+	PROVIDER_Reverb		= 2,
 	FILTER_LowPass		= 1,
 	FILTER_HighPass		= 2,
 };
-static char GProviderName[] = "Defiant Positional Audio";
-static char GLowPassName[]  = "LowPass Filter";
+static char GProviderName[]       = "Defiant Positional Audio";
+static char GReverbProviderName[] = "Defiant Positional Audio with Reverb";
+
+// The reverb provider's room: a node every 3D sample of it sends to, open
+// while the provider is.
+static ma_node_base	GReverbNode;
+static FRoomReverb*	GRoomReverb = NULL;
+static INT			GRoomType = 0;
+
+// Obstruction (AIL_set_3D_sample_obstruction), as EAX's: what a factor of
+// 1 does to a sample's direct sound. Its level drops by this part, and its
+// high frequencies are cut above this many hertz (less for smaller
+// factors). What it sends to the reverb stays as it is.
+static const float ObstructedLevel	= 0.5f;
+static const float ObstructedCutoff	= 1000.f;
+static const float OpenCutoff		= 20000.f;static char GLowPassName[]  = "LowPass Filter";
 static char GHighPassName[] = "HighPass Filter";
 
 // Miles' volume and pan scales.
@@ -538,10 +559,147 @@ struct MSSSAMPLETAG
 	}
 };
 
-// A 3D sample is a sample placed in space, which pans it.
+//
+// A 3D sample is a sample placed in space, which pans it. The reverb
+// provider's go through a splitter: its first output is the direct sound,
+// through a low-pass while obstructed, and its second goes to the reverb,
+// at the sample's effects level.
+//
 struct h3DPOBJECT : MSSSAMPLETAG
 {
+	UBOOL			Reverb;			// The reverb provider's.
+	UBOOL			Routed;			// The splitter is made.
+	ma_splitter_node Splitter;
+	ma_lpf_node		Muffle;
+	UBOOL			Muffled;		// The low-pass is between the splitter and the output.
+	FLOAT			EffectsLevel;
+	FLOAT			Obstruction;
+
+	h3DPOBJECT( UBOOL InReverb )
+	:	Reverb( InReverb ), Routed( 0 ), Muffled( 0 ), EffectsLevel( 0.f ), Obstruction( 0.f )
+	{}
+	~h3DPOBJECT()
+	{
+		Unload();
+		if( Muffled )
+			ma_lpf_node_uninit( &Muffle, NULL );
+		if( Routed )
+			ma_splitter_node_uninit( &Splitter, NULL );
+	}
+
+	// After a sound is loaded: the reverb provider's sound goes through the
+	// splitter.
+	void Route()
+	{
+		if( !Reverb || !Samples || !GRoomReverb )
+			return;
+		ma_node* Output = ma_engine_get_endpoint( &GAudio );
+		if( !Routed )
+		{
+			ma_splitter_node_config Config = ma_splitter_node_config_init( ma_engine_get_channels(&GAudio) );
+			if( ma_splitter_node_init( ma_engine_get_node_graph(&GAudio), &Config, NULL, &Splitter )!=MA_SUCCESS )
+				return;
+			Routed = 1;
+			ma_node_attach_output_bus( &Splitter, 0, Muffled ? (ma_node*)&Muffle : Output, 0 );
+			ma_node_attach_output_bus( &Splitter, 1, &GReverbNode, 0 );
+		}
+		ma_node_attach_output_bus( &Sound, 0, &Splitter, 0 );
+		Apply();
+	}
+
+	// The levels and the low-pass, for the effects level and obstruction.
+	void Apply()
+	{
+		if( !Routed )
+			return;
+		FLOAT Obstructed = Clamp( Obstruction, 0.f, 1.f );
+		ma_node_set_output_bus_volume( &Splitter, 0, 1.f - ObstructedLevel * Obstructed );
+		ma_node_set_output_bus_volume( &Splitter, 1, Clamp( EffectsLevel, 0.f, 1.f ) );
+		ma_uint32 OutChannels = ma_engine_get_channels( &GAudio );
+		ma_uint32 OutRate     = ma_engine_get_sample_rate( &GAudio );
+		if( Obstructed>0.f )
+		{
+			// The cutoff falls from the open one by the same factor for each
+			// step of obstruction, to ObstructedCutoff at 1.
+			double Cutoff = Min<double>( OpenCutoff * pow( ObstructedCutoff / OpenCutoff, Obstructed ), OutRate * 0.45 );
+			if( Muffled )
+			{
+				ma_lpf_config Config = ma_lpf_config_init( ma_format_f32, OutChannels, OutRate, Cutoff, 2 );
+				ma_lpf_node_reinit( &Config, &Muffle );
+			}
+			else
+			{
+				ma_lpf_node_config Config = ma_lpf_node_config_init( OutChannels, OutRate, Cutoff, 2 );
+				if( ma_lpf_node_init( ma_engine_get_node_graph(&GAudio), &Config, NULL, &Muffle )==MA_SUCCESS )
+				{
+					ma_node_attach_output_bus( &Muffle, 0, ma_engine_get_endpoint(&GAudio), 0 );
+					ma_node_attach_output_bus( &Splitter, 0, &Muffle, 0 );
+					Muffled = 1;
+				}
+			}
+		}
+		else if( Muffled )
+		{
+			ma_node_attach_output_bus( &Splitter, 0, ma_engine_get_endpoint(&GAudio), 0 );
+			ma_lpf_node_uninit( &Muffle, NULL );
+			Muffled = 0;
+		}
+	}
 };
+
+/*-----------------------------------------------------------------------------
+	The reverb provider's room.
+-----------------------------------------------------------------------------*/
+
+static void ProcessReverb( ma_node* Node, const float** In, ma_uint32* FramesIn, float** Out, ma_uint32* FramesOut )
+{
+	if( GRoomReverb )
+		GRoomReverb->Process( In[0], Out[0], *FramesOut, ma_engine_get_channels(&GAudio) );
+	*FramesIn = *FramesOut;
+}
+
+// One input, one output, and it goes on while its tail rings, after the
+// sounds that feed it have stopped.
+static ma_node_vtable GReverbVtable = { ProcessReverb, NULL, 1, 1, MA_NODE_FLAG_CONTINUOUS_PROCESSING };
+
+static UBOOL OpenReverb()
+{
+	if( GRoomReverb )
+		return 1;
+	FRoomReverb* Reverb = new FRoomReverb;
+	if( !Reverb->Init( ma_engine_get_sample_rate(&GAudio) ) )
+	{
+		delete Reverb;
+		SetError( "Out of memory for the reverb" );
+		return 0;
+	}
+	ma_uint32 Channels = ma_engine_get_channels( &GAudio );
+	ma_node_config Config = ma_node_config_init();
+	Config.vtable			= &GReverbVtable;
+	Config.pInputChannels	= &Channels;
+	Config.pOutputChannels	= &Channels;
+	if( ma_node_init( ma_engine_get_node_graph(&GAudio), &Config, NULL, &GReverbNode )!=MA_SUCCESS )
+	{
+		delete Reverb;
+		SetError( "Can't make the reverb" );
+		return 0;
+	}
+	GRoomReverb = Reverb;
+	GRoomType = 0;
+	GRoomReverb->SetEnvironment( 0 );
+	ma_node_attach_output_bus( &GReverbNode, 0, ma_engine_get_endpoint(&GAudio), 0 );
+	return 1;
+}
+
+static void CloseReverb()
+{
+	if( GRoomReverb )
+	{
+		ma_node_uninit( &GReverbNode, NULL );
+		delete GRoomReverb;
+		GRoomReverb = NULL;
+	}
+}
 
 /*-----------------------------------------------------------------------------
 	Start-up and shut-down.
@@ -597,6 +755,7 @@ void AIL_quick_shutdown()
 {
 	if( GAudioStarted )
 	{
+		CloseReverb();
 		ma_engine_uninit( &GAudio );
 		GAudioStarted = 0;
 	}
@@ -988,34 +1147,48 @@ void AIL_set_stream_pan( MSSSTREAM Stream, INT Pan )
 
 INT AIL_enumerate_3D_providers( MSSENUM* Next, MSSPROVIDER* Provider, char** Name )
 {
-	if( (*Next)++ )
-		return 0;
-	*Provider = PROVIDER_Positional;
-	*Name     = GProviderName;
-	return 1;
+	switch( (*Next)++ )
+	{
+		case 0:		*Provider = PROVIDER_Positional;	*Name = GProviderName;			return 1;
+		case 1:		*Provider = PROVIDER_Reverb;		*Name = GReverbProviderName;	return 1;
+		default:	return 0;
+	}
 }
 
 INT AIL_open_3D_provider( MSSPROVIDER Provider )
 {
 	// 0 for success, as Miles' M3D_NOERR.
-	if( Provider==PROVIDER_Positional && GAudioStarted )
+	if( GAudioStarted && Provider==PROVIDER_Positional )
 		return 0;
-	SetError( "No such 3D provider" );
+	if( GAudioStarted && Provider==PROVIDER_Reverb && OpenReverb() )
+		return 0;
+	if( GAudioStarted && Provider!=PROVIDER_Reverb )
+		SetError( "No such 3D provider" );
 	return 1;
 }
 
 void AIL_close_3D_provider( MSSPROVIDER Provider )
 {
+	if( Provider==PROVIDER_Reverb )
+		CloseReverb();
 }
 
 INT AIL_3D_room_type( MSSPROVIDER Provider )
 {
-	// No room effects, as with the Fast 2D Positional provider.
+	// The first provider has no room effects, as the Fast 2D Positional
+	// one had none.
+	if( Provider==PROVIDER_Reverb && GRoomReverb )
+		return GRoomType;
 	return -1;
 }
 
 void AIL_set_3D_room_type( MSSPROVIDER Provider, INT RoomType )
 {
+	if( Provider==PROVIDER_Reverb && GRoomReverb && RoomType>=0 && RoomType<REVERB_ENVIRONMENTS )
+	{
+		GRoomType = RoomType;
+		GRoomReverb->SetEnvironment( RoomType );
+	}
 }
 
 void AIL_set_3D_speaker_type( MSSPROVIDER Provider, INT SpeakerType )
@@ -1028,12 +1201,12 @@ void AIL_set_3D_speaker_type( MSSPROVIDER Provider, INT SpeakerType )
 
 MSS3DSAMPLE AIL_allocate_3D_sample_handle( MSSPROVIDER Provider )
 {
-	if( Provider!=PROVIDER_Positional || !GAudioStarted )
+	if( (Provider!=PROVIDER_Positional && (Provider!=PROVIDER_Reverb || !GRoomReverb)) || !GAudioStarted )
 	{
 		SetError( "No such 3D provider" );
 		return NULL;
 	}
-	return new h3DPOBJECT;
+	return new h3DPOBJECT( Provider==PROVIDER_Reverb );
 }
 
 void AIL_release_3D_sample_handle( MSS3DSAMPLE Sample )
@@ -1049,7 +1222,10 @@ DWORD AIL_set_3D_sample_file( MSS3DSAMPLE Sample, void* Data )
 		SetError( "Not a wave file" );
 		return 0;
 	}
-	return Sample->Load( Data, Size );
+	if( !Sample->Load( Data, Size ) )
+		return 0;
+	Sample->Route();
+	return 1;
 }
 
 void AIL_set_3D_sample_loop_count( MSS3DSAMPLE Sample, DWORD Count )
@@ -1107,12 +1283,23 @@ void AIL_set_3D_sample_distances( MSS3DSAMPLE Sample, FLOAT Max, FLOAT Min )
 
 void AIL_set_3D_sample_effects_level( MSS3DSAMPLE Sample, FLOAT Level )
 {
-	// No room effects.
+	// How much of the sample the reverb gets, with the reverb provider.
+	if( Sample && Sample->Reverb && Sample->EffectsLevel!=Level )
+	{
+		Sample->EffectsLevel = Level;
+		Sample->Apply();
+	}
 }
 
 void AIL_set_3D_sample_obstruction( MSS3DSAMPLE Sample, FLOAT Obstruction )
 {
-	// Obstruction is a room effect, which this provider doesn't have.
+	// Obstruction is a room effect: the first provider has none, as the
+	// Fast 2D Positional provider had none.
+	if( Sample && Sample->Reverb && Sample->Obstruction!=Obstruction )
+	{
+		Sample->Obstruction = Obstruction;
+		Sample->Apply();
+	}
 }
 
 void AIL_set_3D_position( MSS3DSAMPLE Object, FLOAT X, FLOAT Y, FLOAT Z )

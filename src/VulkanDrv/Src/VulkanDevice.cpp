@@ -362,12 +362,20 @@ UBOOL UVulkanRenderDevice::CreateDevice()
 	MaxAnisotropy = Available.samplerAnisotropy && Anisotropy>1 ? Min( (FLOAT)Anisotropy, Props.limits.maxSamplerAnisotropy ) : 0.f;
 	if( Samples!=VK_SAMPLE_COUNT_1_BIT || MaxAnisotropy>0.f )
 		debugf( NAME_Init, TEXT("Vulkan: %i samples a pixel, anisotropic filtering %ix"), (INT)Samples, (INT)MaxAnisotropy );
+	AlphaToCoverage = SmoothMaskedEdges && Samples!=VK_SAMPLE_COUNT_1_BIT;
+	if( AlphaToCoverage )
+		debugf( NAME_Init, TEXT("Vulkan: masked edges smoothed") );
 
 	// Ray-traced shadows, if asked and the device can trace; if it can't,
-	// the frame is drawn without them.
+	// the frame is drawn without them. Whether it can, the settings overlay
+	// says.
+	const TCHAR* Missing = MissingForRayTracing( PhysicalDevice, QueueFamily );
+	if( Missing )
+		appSprintf( NoRayTracing, TEXT("The graphics card can't trace rays: it lacks %s."), Missing );
+	else
+		NoRayTracing[0] = 0;
 	if( RayTracedShadows )
 	{
-		const TCHAR* Missing = MissingForRayTracing( PhysicalDevice, QueueFamily );
 		RayTracing = Missing==NULL;
 		if( RayTracing )
 			debugf( NAME_Init, TEXT("Vulkan: ray-traced shadows on") );
@@ -496,6 +504,7 @@ UBOOL UVulkanRenderDevice::CreateDevice()
 	if( RayTracing && !CreateTraceSetLayout() )
 	{
 		debugf( NAME_Init, TEXT("Vulkan: no ray-traced shadows (what they draw with can't be made)") );
+		appStrcpy( NoRayTracing, TEXT("The graphics card couldn't make what ray tracing draws with.") );
 		RayTracing = 0;
 	}
 	VkDescriptorSetLayout SetLayouts[3] = { TextureSetLayout, TextureSetLayout, TraceSetLayout };
@@ -556,7 +565,99 @@ UBOOL UVulkanRenderDevice::CreateDevice()
 		RayTracing = 0;
 	}
 
+	// The pipelines the game has used before, made now rather than when a
+	// frame first needs one.
+	PipelineIdentity.Empty();
+	PipelineIdentity.Add( 3*sizeof(DWORD) + VK_UUID_SIZE );
+	DWORD DriverIds[3] = { Props.vendorID, Props.deviceID, Props.driverVersion };
+	appMemcpy( &PipelineIdentity(0), DriverIds, sizeof(DriverIds) );
+	appMemcpy( &PipelineIdentity(sizeof(DriverIds)), Props.pipelineCacheUUID, VK_UUID_SIZE );
+	LoadPipelines();
+
 	return 1;
+	unguard;
+}
+
+/*-----------------------------------------------------------------------------
+	Pipelines made ahead (PLAN.md M88).
+-----------------------------------------------------------------------------*/
+
+// What the scene's pipeline keys mean (see GetScenePipeline): changed
+// whenever that changes, so that an old file is set aside.
+#define VULKAN_PIPELINE_KEYS	1
+
+static const TCHAR* VulkanPipelineFile = TEXT("VulkanDrv.cache");
+
+//
+// Makes the pipeline cache from the file, and from it, every pipeline the
+// file lists that this device draws with.
+//
+void UVulkanRenderDevice::LoadPipelines()
+{
+	guard(UVulkanRenderDevice::LoadPipelines);
+	FTime Start = appSeconds();
+	FPipelineFile File;
+	File.KeyVersion	= VULKAN_PIPELINE_KEYS;
+	File.Identity	= PipelineIdentity;
+	File.Load( VulkanPipelineFile, TEXT("Vulkan") );
+
+	VkPipelineCacheCreateInfo Info = { VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO };
+	Info.initialDataSize	= File.Blob.Num();
+	Info.pInitialData		= File.Blob.Num() ? &File.Blob(0) : NULL;
+	if( vkCreatePipelineCache( Device, &Info, NULL, &PipelineCache )!=VK_SUCCESS )
+	{
+		// The driver wouldn't take the data: start with none.
+		Info.initialDataSize	= 0;
+		Info.pInitialData		= NULL;
+		File.Keys.Empty();
+		if( !Check( vkCreatePipelineCache( Device, &Info, NULL, &PipelineCache ), TEXT("vkCreatePipelineCache") ) )
+			PipelineCache = VK_NULL_HANDLE;
+	}
+
+	// Pipelines that trace shadows need a device that traces, and those with
+	// alpha to coverage multisampling; they stay on the list for when the
+	// device has them.
+	PipelineKeys = File.Keys;
+	INT Made = 0;
+	for( INT i=0; i<PipelineKeys.Num(); i++ )
+	{
+		if( (PipelineKeys(i) & PIPELINE_Traced) && !RayTracing )
+			continue;
+		if( (PipelineKeys(i) & PIPELINE_AlphaToCoverage) && !AlphaToCoverage )
+			continue;
+		GetScenePipeline( PipelineKeys(i) );
+		Made++;
+	}
+	NewPipelines = 0;
+	if( PipelineKeys.Num() )
+		debugf( NAME_Init, TEXT("Vulkan: made %i pipelines ahead in %.0f ms"), Made, (appSeconds()-Start)*1000.0 );
+	unguard;
+}
+
+//
+// Writes the pipeline cache and the keys to the file, if new pipelines were
+// made since it was read or last written.
+//
+void UVulkanRenderDevice::SavePipelines()
+{
+	guard(UVulkanRenderDevice::SavePipelines);
+	if( !Device || !PipelineCache || !NewPipelines )
+		return;
+	FPipelineFile File;
+	File.KeyVersion	= VULKAN_PIPELINE_KEYS;
+	File.Identity	= PipelineIdentity;
+	File.Keys		= PipelineKeys;
+	size_t Size = 0;
+	if( vkGetPipelineCacheData( Device, PipelineCache, &Size, NULL )==VK_SUCCESS && Size )
+	{
+		File.Blob.Add( (INT)Size );
+		if( vkGetPipelineCacheData( Device, PipelineCache, &Size, &File.Blob(0) )!=VK_SUCCESS )
+			File.Blob.Empty();
+		else
+			File.Blob.Remove( (INT)Size, File.Blob.Num()-(INT)Size );
+	}
+	if( File.Save( VulkanPipelineFile, TEXT("Vulkan") ) )
+		NewPipelines = 0;
 	unguard;
 }
 
@@ -569,6 +670,8 @@ void UVulkanRenderDevice::StopDevice()
 	if( Device )
 	{
 		WaitIdle();
+		if( !GIsCriticalError )
+			SavePipelines();
 		DestroyTracing();
 		ReleaseTextures();
 		DestroySwapchain();
@@ -583,6 +686,11 @@ void UVulkanRenderDevice::StopDevice()
 		if( PresentPipeline )
 			vkDestroyPipeline( Device, PresentPipeline, NULL );
 		PresentPipeline = VK_NULL_HANDLE;
+		if( PipelineCache )
+			vkDestroyPipelineCache( Device, PipelineCache, NULL );
+		PipelineCache = VK_NULL_HANDLE;
+		PipelineKeys.Empty();
+		NewPipelines = 0;
 		for( INT i=0; i<DescriptorPools.Num(); i++ )
 			vkDestroyDescriptorPool( Device, DescriptorPools(i), NULL );
 		DescriptorPools.Empty();
@@ -946,6 +1054,7 @@ VkPipeline UVulkanRenderDevice::GetScenePipeline( DWORD Key )
 
 	VkPipelineMultisampleStateCreateInfo Multisample = { VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO };
 	Multisample.rasterizationSamples = Samples;
+	Multisample.alphaToCoverageEnable = (Key & PIPELINE_AlphaToCoverage) ? VK_TRUE : VK_FALSE;
 
 	VkPipelineDepthStencilStateCreateInfo DepthStencil = { VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO };
 	DepthStencil.depthTestEnable = VK_TRUE;
@@ -996,9 +1105,10 @@ VkPipeline UVulkanRenderDevice::GetScenePipeline( DWORD Key )
 	Info.pDynamicState			= &Dynamic;
 	Info.layout					= SceneLayout;
 	VkPipeline Pipeline = VK_NULL_HANDLE;
-	if( !Check( vkCreateGraphicsPipelines(Device, VK_NULL_HANDLE, 1, &Info, NULL, &Pipeline), TEXT("vkCreateGraphicsPipelines") ) )
+	if( !Check( vkCreateGraphicsPipelines(Device, PipelineCache, 1, &Info, NULL, &Pipeline), TEXT("vkCreateGraphicsPipelines") ) )
 		appErrorf( TEXT("Vulkan: can't make a pipeline") );
 	ScenePipelines.Set( Key, Pipeline );
+	NotePipeline( Key );
 	return Pipeline;
 	unguard;
 }
@@ -1055,7 +1165,7 @@ void UVulkanRenderDevice::CreatePresentPipeline()
 	Info.pColorBlendState		= &BlendState;
 	Info.pDynamicState			= &Dynamic;
 	Info.layout					= PresentLayout;
-	if( !Check( vkCreateGraphicsPipelines(Device, VK_NULL_HANDLE, 1, &Info, NULL, &PresentPipeline), TEXT("vkCreateGraphicsPipelines") ) )
+	if( !Check( vkCreateGraphicsPipelines(Device, PipelineCache, 1, &Info, NULL, &PresentPipeline), TEXT("vkCreateGraphicsPipelines") ) )
 		appErrorf( TEXT("Vulkan: can't make the pipeline that shows the frame") );
 	PresentPipelineFormat = SwapchainFormat;
 	unguard;

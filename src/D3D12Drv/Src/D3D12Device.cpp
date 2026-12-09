@@ -227,6 +227,15 @@ UBOOL UD3D12RenderDevice::CreateDevice()
 				// Each adapter tried is logged, for when the game picks
 				// another than the player expects.
 				HRESULT Created = CreateDevice12( Adapter, D3D_FEATURE_LEVEL_11_0, PPV(Device) );
+				if( SUCCEEDED(Created) )
+				{
+					// The pipeline file's identity: the adapter. Direct3D
+					// checks the driver itself.
+					DWORD Ids[4] = { Desc.VendorId, Desc.DeviceId, Desc.SubSysId, Desc.Revision };
+					PipelineIdentity.Empty();
+					PipelineIdentity.Add( sizeof(Ids) );
+					appMemcpy( &PipelineIdentity(0), Ids, sizeof(Ids) );
+				}
 				debugf( NAME_Init, TEXT("Direct3D 12: %s%s, vendor %04x device %04x, %i MB of video memory: %s"),
 					FromWide(Desc.Description), Software ? TEXT(" (software)") : TEXT(""), Desc.VendorId, Desc.DeviceId,
 					(INT)(Desc.DedicatedVideoMemory>>20), SUCCEEDED(Created) ? TEXT("chosen") : TEXT("no feature level 11.0") );
@@ -278,6 +287,9 @@ UBOOL UD3D12RenderDevice::CreateDevice()
 	MaxAnisotropy = Anisotropy>1 ? Min( Anisotropy, D3D12_MAX_MAXANISOTROPY ) : 0;
 	if( Samples!=1 || MaxAnisotropy )
 		debugf( NAME_Init, TEXT("Direct3D 12: %i samples a pixel, anisotropic filtering %ix"), Samples, MaxAnisotropy );
+	AlphaToCoverage = SmoothMaskedEdges && Samples>1;
+	if( AlphaToCoverage )
+		debugf( NAME_Init, TEXT("Direct3D 12: masked edges smoothed") );
 
 	// Compressed textures: every feature level 11.0 device takes BC1.
 	SupportsBC = 1;
@@ -286,6 +298,7 @@ UBOOL UD3D12RenderDevice::CreateDevice()
 	// this device draws without it.
 	if( RayTracedShadows || RayTracedAO || RayTracedSoftShadows )
 		debugf( NAME_Init, TEXT("Direct3D 12: no ray-traced shadows (only VulkanDrv traces them)") );
+	appStrcpy( NoRayTracing, TEXT("Only Vulkan traces rays: pick it as the render device.") );
 
 	// The descriptor heaps.
 	RtvSize		= Device->GetDescriptorHandleIncrementSize( D3D12_DESCRIPTOR_HEAP_TYPE_RTV );
@@ -369,7 +382,103 @@ UBOOL UD3D12RenderDevice::CreateDevice()
 	Desc.SampleDesc.Count					= 1;
 	if( !Check( Device->CreateGraphicsPipelineState(&Desc, PPV(PresentPipeline)), TEXT("CreateGraphicsPipelineState") ) )
 		return 0;
+
+	// The pipelines the game has used before, made now rather than when a
+	// frame first needs one.
+	LoadPipelines();
 	return 1;
+	unguard;
+}
+
+/*-----------------------------------------------------------------------------
+	Pipelines made ahead (PLAN.md M88).
+-----------------------------------------------------------------------------*/
+
+// What the scene's pipeline keys mean (see ApplyState and
+// GetScenePipeline): changed whenever that changes, so that an old file is
+// set aside.
+#define D3D12_PIPELINE_KEYS		2
+
+static const TCHAR* D3D12PipelineFile = TEXT("D3D12Drv.cache");
+
+//
+// Makes the pipeline library from the file, and from it, every pipeline the
+// file lists. Direct3D 12 checks the library against the driver itself;
+// where it has no libraries, the pipelines are still made ahead.
+//
+void UD3D12RenderDevice::LoadPipelines()
+{
+	guard(UD3D12RenderDevice::LoadPipelines);
+	FTime Start = appSeconds();
+	FPipelineFile File;
+	File.KeyVersion	= D3D12_PIPELINE_KEYS;
+	File.Identity	= PipelineIdentity;
+	File.Load( D3D12PipelineFile, TEXT("Direct3D 12") );
+
+	ID3D12Device1* Device1 = NULL;
+	if( SUCCEEDED( Device->QueryInterface( PPV(Device1) ) ) )
+	{
+		PipelineBlob = File.Blob;
+		HRESULT Result = PipelineBlob.Num()
+			? Device1->CreatePipelineLibrary( &PipelineBlob(0), PipelineBlob.Num(), PPV(PipelineLibrary) )
+			: E_INVALIDARG;
+		if( FAILED(Result) )
+		{
+			// The driver changed, or the library is damaged: start with an
+			// empty one. The keys still say what to make.
+			if( PipelineBlob.Num() )
+				debugf( NAME_Init, TEXT("Direct3D 12: the pipeline library in %s doesn't fit this driver (%08X); starting a new one"), D3D12PipelineFile, (DWORD)Result );
+			PipelineLibrary = NULL;
+			PipelineBlob.Empty();
+			Result = Device1->CreatePipelineLibrary( NULL, 0, PPV(PipelineLibrary) );
+			if( FAILED(Result) )
+			{
+				debugf( NAME_Init, TEXT("Direct3D 12: no pipeline library (%08X)"), (DWORD)Result );
+				PipelineLibrary = NULL;
+			}
+		}
+		Device1->Release();
+	}
+
+	PipelineKeys = File.Keys;
+	// Pipelines with alpha to coverage need multisampling; they stay on the
+	// list for when the device has it.
+	INT Made = 0;
+	for( INT i=0; i<PipelineKeys.Num(); i++ )
+	{
+		if( (PipelineKeys(i) & PIPELINE_AlphaToCoverage) && !AlphaToCoverage )
+			continue;
+		GetScenePipeline( PipelineKeys(i) );
+		Made++;
+	}
+	NewPipelines = 0;
+	if( PipelineKeys.Num() )
+		debugf( NAME_Init, TEXT("Direct3D 12: made %i pipelines ahead in %.0f ms"), Made, (appSeconds()-Start)*1000.0 );
+	unguard;
+}
+
+//
+// Writes the pipeline library and the keys to the file, if new pipelines
+// were made since it was read or last written.
+//
+void UD3D12RenderDevice::SavePipelines()
+{
+	guard(UD3D12RenderDevice::SavePipelines);
+	if( !Device || !NewPipelines )
+		return;
+	FPipelineFile File;
+	File.KeyVersion	= D3D12_PIPELINE_KEYS;
+	File.Identity	= PipelineIdentity;
+	File.Keys		= PipelineKeys;
+	if( PipelineLibrary )
+	{
+		SIZE_T Size = PipelineLibrary->GetSerializedSize();
+		File.Blob.Add( (INT)Size );
+		if( Size && FAILED( PipelineLibrary->Serialize( &File.Blob(0), Size ) ) )
+			File.Blob.Empty();
+	}
+	if( File.Save( D3D12PipelineFile, TEXT("Direct3D 12") ) )
+		NewPipelines = 0;
 	unguard;
 }
 
@@ -463,6 +572,8 @@ void UD3D12RenderDevice::StopDevice()
 	if( Device )
 	{
 		WaitIdle();
+		if( !GIsCriticalError )
+			SavePipelines();
 		ReleaseTextures();
 		DestroySwapchain();
 		DestroyFrameImages();
@@ -480,6 +591,10 @@ void UD3D12RenderDevice::StopDevice()
 			It.Value()->Release();
 		ScenePipelines.Empty();
 	}
+	SafeRelease( PipelineLibrary );
+	PipelineBlob.Empty();
+	PipelineKeys.Empty();
+	NewPipelines = 0;
 	SafeRelease( PresentPipeline );
 	SafeRelease( SceneSignature );
 	SafeRelease( PresentSignature );
@@ -752,9 +867,9 @@ ID3D12PipelineState* UD3D12RenderDevice::GetScenePipeline( DWORD Key )
 	UBOOL Blend		= (Key>>1) & 1;
 	INT Src			= (Key>>2) & 7;
 	INT Dest		= (Key>>5) & 7;
-	UBOOL ZWrite	= (Key>>8) & 1;
-	INT ZFunc		= (Key>>9) & 7;
-	INT ZBias		= (Key>>12) & 31;
+	UBOOL ZWrite	= (Key>>16) & 1;
+	INT ZFunc		= (Key>>17) & 7;
+	INT ZBias		= (Key>>20) & 31;
 
 	static const D3D12_INPUT_ELEMENT_DESC Elements[] =
 	{
@@ -780,6 +895,7 @@ ID3D12PipelineState* UD3D12RenderDevice::GetScenePipeline( DWORD Key )
 	Target.LogicOp					= D3D12_LOGIC_OP_NOOP;
 	Target.RenderTargetWriteMask	= D3D12_COLOR_WRITE_ENABLE_ALL;
 	Desc.SampleMask					= UINT_MAX;
+	Desc.BlendState.AlphaToCoverageEnable = (Key & PIPELINE_AlphaToCoverage) ? TRUE : FALSE;
 
 	// As the reference device took Direct3D 7's ZBIAS: as both the constant
 	// and the slope of a polygon offset.
@@ -799,10 +915,21 @@ ID3D12PipelineState* UD3D12RenderDevice::GetScenePipeline( DWORD Key )
 	Desc.DSVFormat				= DEPTH_FORMAT;
 	Desc.SampleDesc.Count		= Samples;
 
+	// From the pipeline library if it has it, for the same key and sample
+	// count; otherwise made, and put in the library.
 	ID3D12PipelineState* Pipeline = NULL;
-	if( !Check( Device->CreateGraphicsPipelineState(&Desc, PPV(Pipeline)), TEXT("CreateGraphicsPipelineState") ) )
-		appErrorf( TEXT("Direct3D 12: can't make a pipeline state") );
+	WCHAR PipelineName[32];
+	swprintf( PipelineName, ARRAY_COUNT(PipelineName), L"Scene%08X.%u", Key, Samples );
+	if( !PipelineLibrary || FAILED( PipelineLibrary->LoadGraphicsPipeline( PipelineName, &Desc, PPV(Pipeline) ) ) )
+	{
+		Pipeline = NULL;
+		if( !Check( Device->CreateGraphicsPipelineState(&Desc, PPV(Pipeline)), TEXT("CreateGraphicsPipelineState") ) )
+			appErrorf( TEXT("Direct3D 12: can't make a pipeline state") );
+		if( PipelineLibrary )
+			PipelineLibrary->StorePipeline( PipelineName, Pipeline );
+	}
 	ScenePipelines.Set( Key, Pipeline );
+	NotePipeline( Key );
 	return Pipeline;
 	unguard;
 }

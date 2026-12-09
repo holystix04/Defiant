@@ -211,6 +211,7 @@ static UEngine* InitEngine()
 			{ TEXT("VulkanDrv.VulkanRenderDevice"),	TEXT("RayTracedSoftShadows"),TEXT("False") },
 			{ TEXT("VulkanDrv.VulkanRenderDevice"),	TEXT("RayTracedBounce"),TEXT("2") },
 			{ TEXT("VulkanDrv.VulkanRenderDevice"),	TEXT("UnclampedLightMaps"),TEXT("False") },
+			{ TEXT("VulkanDrv.VulkanRenderDevice"),	TEXT("SmoothMaskedEdges"),TEXT("True") },
 #if _WIN32
 			{ TEXT("D3D12Drv.D3D12RenderDevice"),	TEXT("UseVSync"),		TEXT("False") },
 			{ TEXT("D3D12Drv.D3D12RenderDevice"),	TEXT("MultiSamples"),	TEXT("1") },
@@ -220,6 +221,7 @@ static UEngine* InitEngine()
 			{ TEXT("D3D12Drv.D3D12RenderDevice"),	TEXT("RayTracedSoftShadows"),TEXT("False") },
 			{ TEXT("D3D12Drv.D3D12RenderDevice"),	TEXT("RayTracedBounce"),TEXT("2") },
 			{ TEXT("D3D12Drv.D3D12RenderDevice"),	TEXT("UnclampedLightMaps"),TEXT("False") },
+			{ TEXT("D3D12Drv.D3D12RenderDevice"),	TEXT("SmoothMaskedEdges"),TEXT("True") },
 #endif
 		};
 		for( INT i=0; i<ARRAY_COUNT(Settings); i++ )
@@ -229,12 +231,24 @@ static UEngine* InitEngine()
 				GConfig->SetString( Settings[i][0], Settings[i][1], Settings[i][2] );
 		}
 
-		// F12, which the game leaves free, steps through the METRICS
-		// overlay's levels, unless the player has bound it to something.
-		FString F12;
-		GConfig->GetString( TEXT("Engine.Input"), TEXT("F12"), F12, TEXT("User") );
-		if( F12==TEXT("") )
-			GConfig->SetString( TEXT("Engine.Input"), TEXT("F12"), TEXT("Metrics"), TEXT("User") );
+		// Keys the game leaves free get our commands, unless the player has
+		// bound them to something: F12 steps through the METRICS overlay's
+		// levels, PrintScrn takes a screenshot as F9 does, and F7 and the
+		// gamepad's Back button open the settings overlay.
+		static const TCHAR* Bindings[][2] =
+		{
+			{ TEXT("F12"),		TEXT("Metrics") },
+			{ TEXT("PrintScrn"),TEXT("SShot") },
+			{ TEXT("F7"),		TEXT("Settings") },
+			{ TEXT("Joy7"),		TEXT("Settings") },
+		};
+		for( INT i=0; i<ARRAY_COUNT(Bindings); i++ )
+		{
+			FString Bound;
+			GConfig->GetString( TEXT("Engine.Input"), Bindings[i][0], Bound, TEXT("User") );
+			if( Bound==TEXT("") )
+				GConfig->SetString( TEXT("Engine.Input"), Bindings[i][0], Bindings[i][1], TEXT("User") );
+		}
 	}
 
 	// The file that says the game is running.

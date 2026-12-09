@@ -124,6 +124,16 @@ UBOOL UClient::Exec( const TCHAR* Cmd, FOutputDevice& Ar )
 		Ar.Logf( TEXT("Metrics: %s"), Names[Level] );
 		return 1;
 	}
+	else if( ParseCommand(&Cmd,TEXT("SETTINGS")) )
+	{
+		// The settings overlay opens or closes; SETTINGS PAGE opens it on
+		// a page. The harness never opens it.
+		if( GSettingsOverlay.IsOpen() )
+			GSettingsOverlay.Close();
+		else if( Viewports.Num() && !GHarness.Active )
+			GSettingsOverlay.Open( Viewports(0), Cmd );
+		return 1;
+	}
 	else return 0;
 	unguard;
 }

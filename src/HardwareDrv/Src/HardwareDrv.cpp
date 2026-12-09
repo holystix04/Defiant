@@ -61,6 +61,7 @@ void UHardwareRenderDevice::StaticConstructor()
 	new(GetClass(),TEXT("RayTracedSoftShadows"),RF_Public)UBoolProperty( CPP_PROPERTY(RayTracedSoftShadows), TEXT("Options"), CPF_Config );
 	new(GetClass(),TEXT("RayTracedBounce"),	RF_Public)UFloatProperty( CPP_PROPERTY(RayTracedBounce), TEXT("Options"), CPF_Config );
 	new(GetClass(),TEXT("UnclampedLightMaps"),RF_Public)UBoolProperty( CPP_PROPERTY(UnclampedLightMaps), TEXT("Options"), CPF_Config );
+	new(GetClass(),TEXT("SmoothMaskedEdges"),RF_Public)UBoolProperty( CPP_PROPERTY(SmoothMaskedEdges), TEXT("Options"), CPF_Config );
 
 	// Until the ini says otherwise, the Direct3D device's settings in the
 	// retail DS9.ini. Its flips waited for the display's refresh; VSync is
@@ -88,6 +89,11 @@ void UHardwareRenderDevice::StaticConstructor()
 
 	// Light stops where the original's did (PLAN.md M82).
 	UnclampedLightMaps	= 0;
+
+	// Masked textures' edges are smoothed when there is multisampling to
+	// smooth them with; without it, they are cut as the original cut them
+	// (PLAN.md M87).
+	SmoothMaskedEdges	= 1;
 
 	VolumetricLighting	= 1;
 	ShinySurfaces		= 1;
@@ -123,6 +129,8 @@ UBOOL UHardwareRenderDevice::Init( UViewport* InViewport, INT NewX, INT NewY, IN
 	}
 	Window = ((UWindowsViewport*)Viewport)->Window;
 	RayTracing = 0;
+	AlphaToCoverage = 0;
+	appStrcpy( NoRayTracing, TEXT("The graphics card can't trace rays.") );
 	if( !StartDevice() )
 	{
 		StopDevice();
@@ -250,6 +258,103 @@ void UHardwareRenderDevice::ReleaseTextures()
 }
 
 /*-----------------------------------------------------------------------------
+	Pipelines made ahead (PLAN.md M88).
+-----------------------------------------------------------------------------*/
+
+// The file's header, before the identity, the keys and the blob.
+struct FPipelineFileHeader
+{
+	DWORD	Magic;
+	DWORD	FileVersion;	// Of this layout.
+	DWORD	KeyVersion;
+	DWORD	IdentitySize;
+	DWORD	NumKeys;
+	DWORD	BlobSize;
+	DWORD	Crc;			// Of what follows the header.
+};
+#define PIPELINE_FILE_MAGIC		0x43504644	// "DFPC"
+#define PIPELINE_FILE_VERSION	1
+
+UBOOL FPipelineFile::Load( const TCHAR* Filename, const TCHAR* ApiName )
+{
+	guard(FPipelineFile::Load);
+	Keys.Empty();
+	Blob.Empty();
+	TArray<BYTE> Data;
+	if( GFileManager->FileSize(Filename)<0 || !appLoadFileToArray( Data, Filename ) )
+		return 0;
+
+	// Whether it's ours, for these keys and this driver, and whole.
+	const TCHAR* Why = NULL;
+	FPipelineFileHeader H;
+	appMemzero( &H, sizeof(H) );
+	if( Data.Num()>=(INT)sizeof(H) )
+		appMemcpy( &H, &Data(0), sizeof(H) );
+	QWORD Size = sizeof(H) + (QWORD)H.IdentitySize + (QWORD)H.NumKeys*sizeof(DWORD) + H.BlobSize;
+	if( Data.Num()<(INT)sizeof(H) || H.Magic!=PIPELINE_FILE_MAGIC || H.FileVersion!=PIPELINE_FILE_VERSION )
+		Why = TEXT("not a pipeline file of this version");
+	else if( Size!=(QWORD)Data.Num() || appMemCrc(&Data(sizeof(H)), Data.Num()-sizeof(H))!=H.Crc )
+		Why = TEXT("damaged");
+	else if( H.KeyVersion!=KeyVersion )
+		Why = TEXT("made for other pipeline keys");
+	else if( H.IdentitySize!=(DWORD)Identity.Num() || (Identity.Num() && appMemcmp(&Data(sizeof(H)), &Identity(0), Identity.Num())!=0) )
+		Why = TEXT("made for another driver");
+	if( Why )
+	{
+		FString Old = FString(Filename) + TEXT(".old");
+		GFileManager->Move( *Old, Filename, 1 );
+		debugf( NAME_Init, TEXT("%s: %s is %s; set aside as %s"), ApiName, Filename, Why, *Old );
+		return 0;
+	}
+
+	const BYTE* At = &Data(sizeof(H)) + H.IdentitySize;
+	Keys.Add( H.NumKeys );
+	if( H.NumKeys )
+		appMemcpy( &Keys(0), At, H.NumKeys*sizeof(DWORD) );
+	At += H.NumKeys*sizeof(DWORD);
+	Blob.Add( H.BlobSize );
+	if( H.BlobSize )
+		appMemcpy( &Blob(0), At, H.BlobSize );
+	return 1;
+	unguard;
+}
+
+UBOOL FPipelineFile::Save( const TCHAR* Filename, const TCHAR* ApiName )
+{
+	guard(FPipelineFile::Save);
+	FPipelineFileHeader H;
+	H.Magic			= PIPELINE_FILE_MAGIC;
+	H.FileVersion	= PIPELINE_FILE_VERSION;
+	H.KeyVersion	= KeyVersion;
+	H.IdentitySize	= Identity.Num();
+	H.NumKeys		= Keys.Num();
+	H.BlobSize		= Blob.Num();
+	TArray<BYTE> Data( sizeof(H) + Identity.Num() + Keys.Num()*sizeof(DWORD) + Blob.Num() );
+	BYTE* At = &Data(sizeof(H));
+	if( Identity.Num() )
+		appMemcpy( At, &Identity(0), Identity.Num() );
+	At += Identity.Num();
+	if( Keys.Num() )
+		appMemcpy( At, &Keys(0), Keys.Num()*sizeof(DWORD) );
+	At += Keys.Num()*sizeof(DWORD);
+	if( Blob.Num() )
+		appMemcpy( At, &Blob(0), Blob.Num() );
+	H.Crc = appMemCrc( &Data(sizeof(H)), Data.Num()-sizeof(H) );
+	appMemcpy( &Data(0), &H, sizeof(H) );
+
+	FString Temp = FString(Filename) + TEXT(".tmp");
+	if( !appSaveArrayToFile( Data, *Temp ) || !GFileManager->Move( Filename, *Temp, 1 ) )
+	{
+		GFileManager->Delete( *Temp );
+		debugf( NAME_Warning, TEXT("%s: couldn't write %s"), ApiName, Filename );
+		return 0;
+	}
+	debugf( NAME_Log, TEXT("%s: wrote %i pipelines to %s (%i KB)"), ApiName, Keys.Num(), Filename, Data.Num()/1024 );
+	return 1;
+	unguard;
+}
+
+/*-----------------------------------------------------------------------------
 	Commands.
 -----------------------------------------------------------------------------*/
 
@@ -258,6 +363,13 @@ UBOOL UHardwareRenderDevice::Exec( const TCHAR* Cmd, FOutputDevice& Ar )
 	guard(UHardwareRenderDevice::Exec);
 	if( URenderDevice::Exec( Cmd, Ar ) )
 	{
+		return 1;
+	}
+	else if( ParseCommand(&Cmd,TEXT("GetRayTracing")) )
+	{
+		// For the settings overlay: why the device can't trace rays, or
+		// nothing if it can.
+		Ar.Log( NoRayTracing );
 		return 1;
 	}
 	else if( ParseCommand(&Cmd,TEXT("GetRes")) )
@@ -445,6 +557,19 @@ DWORD UHardwareRenderDevice::PipelineKey( const FHardwareStates& S, UBOOL Lines 
 }
 
 //
+// A pipeline was made for a key: it goes on the list the device makes
+// ahead next time, if it isn't there.
+//
+void UHardwareRenderDevice::NotePipeline( DWORD Key )
+{
+	if( PipelineKeys.FindItemIndex(Key)==INDEX_NONE )
+	{
+		PipelineKeys.AddItem( Key );
+		NewPipelines = 1;
+	}
+}
+
+//
 // Brings the device up to the render states for what is drawn next,
 // ending the batch if they changed.
 //
@@ -487,6 +612,14 @@ void UHardwareRenderDevice::CommitState( UBOOL Lines )
 		Flags |= SCENE_Specular;
 	if( States.AlphaTestEnable )
 		Flags |= SCENE_AlphaTest;
+
+	// Smooth masked edges (PLAN.md M87): an alpha-tested draw that doesn't
+	// blend turns its alpha into coverage, with multisampling.
+	if( States.AlphaTestEnable && !States.AlphaBlendEnable && AlphaToCoverage && !Lines )
+	{
+		S.PipelineKey |= PIPELINE_AlphaToCoverage;
+		Flags |= SCENE_AlphaToCoverage;
+	}
 	if( States.FogEnable )
 	{
 		Flags |= SCENE_Fog;

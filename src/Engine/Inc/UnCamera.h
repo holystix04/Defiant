@@ -310,6 +310,8 @@ class ENGINE_API UViewport : public UPlayer
 	UBOOL IsWire();
 	void ExecMacro( const TCHAR* Filename, FOutputDevice& Ar=*GLog );
 	void DumpScreen( TCHAR* Filename, INT BitCount );
+	UBOOL DumpScreenPng( const TCHAR* Filename );
+	void TakeScreenshot();
 
 	// UViewport inlines.
 	BYTE* _Screen( INT X, INT Y )

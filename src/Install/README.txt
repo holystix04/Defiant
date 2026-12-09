@@ -47,7 +47,16 @@ Settings
 
 The game's own menus set what they always did. The newer settings are in
 System/DS9.ini, which the game writes on its first start; change them
-while the game is not running.
+there while the game is not running, or in the game's settings overlay.
+
+F7, or the gamepad's Back button (unless you have bound them to something
+else; in the console, SETTINGS), opens the settings overlay over the game,
+which pauses while it is open. Up and down pick a setting, left and right
+or Enter change it, Tab or the shoulder buttons go to the next page, and
+Escape, F7 or B close it; the mouse can point and click too. Each change
+is saved at once. Most take effect at once; the graphics device's own
+settings take effect as the overlay closes, when the graphics start again,
+and a new render device restarts the game. Each line says which.
 
 In [WinDrv.WindowsClient]:
 
@@ -105,6 +114,11 @@ In [VulkanDrv.VulkanRenderDevice], which the game adds to DS9.ini, and in
       Smoother edges: 2, 4 or 8 samples a pixel. 1 draws as the original.
   Anisotropy=1
       Sharper textures at a slant: up to 16. 1 filters as the original.
+  SmoothMaskedEdges=True
+      With MultiSamples above 1, smooths the edges that see-through
+      textures cut inside a surface (grates, railings, foliage) as well,
+      keeping their shapes. With MultiSamples=1 it does nothing; False cuts
+      them as the original did.
   RayTracedShadows=False
       True adds shadows traced on the graphics card to the original
       lighting: actors and movers cast them, grates cast them through
@@ -133,8 +147,35 @@ In [VulkanDrv.VulkanRenderDevice], which the game adds to DS9.ini, and in
       original didn't stop looks just as it did. With
       UseMultitexture=False the world's light stops at full, as before.
 
+The game keeps the graphics pipelines it has used in System/VulkanDrv.cache
+(System/D3D12Drv.cache with Direct3D 12) and makes them all as it starts,
+so that a new mix of effects doesn't make a frame stutter the first time
+it's seen. The file needs nothing from you: a new graphics driver makes the
+game set it aside and start another, and deleting it is safe.
+
 Brightness is the game's own setting (F11, or the menus); it no longer
 changes the whole desktop's gamma.
+
+Screenshots
+-----------
+
+F9, or Print Screen (unless you have bound it to something else), saves
+the frame as a PNG file in the Screenshots folder, beside System:
+Shot0000.png, Shot0001.png and so on, with no limit. The game says the
+file's name on screen. In the console, SHOT does the same. The original
+wrote System/Shot0000.bmp to Shot0255.bmp.
+
+Room reverb
+-----------
+
+With an EAX sound card, the original gave each area's sounds the echo of
+the place they were in: a stone room, a hallway, a cave, under water. This
+build has that reverb itself, on any sound card. It is off by default, so
+the game sounds as it always did. To turn it on, in the audio options pick
+"Defiant Positional Audio with Reverb" under 3D Sound Providers, and tick
+Use Reverb. (In DS9.ini, [Miles.MilesAudioSubsystem]:
+AudioProvider=Defiant_Positional_Audio_with_Reverb and UseReverb=True.)
+With it, sounds behind walls are also muffled, as they were with EAX.
 
 When something goes wrong
 -------------------------

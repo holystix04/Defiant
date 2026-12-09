@@ -743,7 +743,7 @@ void URender::DrawMetrics( FSceneNode* Frame )
 	UViewport* Viewport = Frame->Viewport;
 	UClient*   Client   = Viewport->GetOuterUClient();
 	UCanvas*   Canvas   = Viewport->Canvas;
-	if( !Client || !Canvas || Client->Metrics==METRICS_Off || GHarness.Active || GIsEditor )
+	if( !Client || !Canvas || Client->Metrics==METRICS_Off || !GDrawOverlays || GHarness.Active || GIsEditor )
 		return;
 	const FFrameSummary& S = GFrameMetrics.Summary();
 	FMetricsLine Lines[12];
@@ -852,8 +852,9 @@ void URender::PostRender( FSceneNode* Frame )
 	if( Frame->Viewport->Actor->RendMap==REN_Polys || Frame->Viewport->Actor->RendMap==REN_PolyCuts || Frame->Viewport->Actor->RendMap==REN_DynLight || Frame->Viewport->Actor->RendMap==REN_PlainTex )
 		DrawStats( Frame );
 
-	// The METRICS overlay, over everything else.
+	// The METRICS overlay, over everything else, and the settings over it.
 	DrawMetrics( Frame );
+	GSettingsOverlay.PostRender( Frame );
 
 	unguard;
 }

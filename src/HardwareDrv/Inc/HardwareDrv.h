@@ -138,11 +138,16 @@ enum ESceneFlags
 	SCENE_HalfLight0		= 1024,	// Stage 0's texture is a light or fog map with half its light, to go past full (PLAN.md M82).
 	SCENE_HalfLight1		= 2048,	// Stage 1's is.
 	SCENE_Overbright		= 4096,	// The vertices' Over adds to the diffuse color (PLAN.md M82).
+	SCENE_AlphaToCoverage	= 8192,	// With SCENE_AlphaTest, the alpha is sharpened into coverage rather than tested (PLAN.md M87).
 };
 
 // A pipeline key's bit (see UHardwareRenderDevice::PipelineKey) for the
 // draws that trace shadows, whose shader traces rays (PLAN.md M78).
 #define PIPELINE_Traced		0x100
+
+// A pipeline key's bit for alpha-tested draws that don't blend, with
+// SmoothMaskedEdges: alpha to coverage (PLAN.md M87).
+#define PIPELINE_AlphaToCoverage	0x200
 
 //
 // The scene shaders' constants (VulkanDrv's Scene.glsl, D3D12Drv's
@@ -465,6 +470,31 @@ struct FTraceScene
 };
 
 /*-----------------------------------------------------------------------------
+	Pipelines made ahead (PLAN.md M88).
+-----------------------------------------------------------------------------*/
+
+//
+// The file a device keeps its pipelines in, in System/: the pipeline keys
+// the game has used, which the device makes as it starts, and its API's
+// cache of them. A file made for other keys or another driver, or damaged,
+// is set aside (renamed to .old) and the device starts with none.
+//
+struct FPipelineFile
+{
+	DWORD			KeyVersion;		// What the device's keys mean: it changes this when they change.
+	TArray<BYTE>	Identity;		// The driver's, as the device knows it.
+	TArray<DWORD>	Keys;			// In the order they were first used.
+	TArray<BYTE>	Blob;			// The API's cache.
+
+	// Reads the file into Keys and Blob, for KeyVersion and Identity.
+	// Returns 0, with them empty, if there is none or it was set aside.
+	UBOOL Load( const TCHAR* Filename, const TCHAR* ApiName );
+
+	// Writes the file, through a temporary one renamed over it.
+	UBOOL Save( const TCHAR* Filename, const TCHAR* ApiName );
+};
+
+/*-----------------------------------------------------------------------------
 	UHardwareRenderDevice.
 -----------------------------------------------------------------------------*/
 
@@ -491,6 +521,7 @@ public:
 	BITFIELD		RayTracedSoftShadows;	// With them, soft shadows: each light a small sphere (PLAN.md M79).
 	FLOAT			RayTracedBounce;	// With them, bounce light given back where the shadows darken, this strong; 0 for none (PLAN.md M80).
 	BITFIELD		UnclampedLightMaps;	// Light maps and meshes lit past the original's ceiling, up to twice it (PLAN.md M82).
+	BITFIELD		SmoothMaskedEdges;	// With multisampling, masked textures' edges smoothed by alpha to coverage (PLAN.md M87).
 
 	// The window.
 	SDL_Window*		Window;
@@ -503,6 +534,8 @@ public:
 	UBOOL			Uploading;			// Texture uploads are being recorded, for before the frame's drawing.
 	UBOOL			SupportsBC;			// The device takes DXT1 textures as they are.
 	UBOOL			RayTracing;			// RayTracedShadows is on, and the device started with what tracing needs.
+	UBOOL			AlphaToCoverage;	// SmoothMaskedEdges is on, and the device started with more than one sample a pixel.
+	TCHAR			NoRayTracing[256];	// Why the device can't trace rays, or empty if it can (the settings overlay's GetRayTracing).
 
 	// Textures.
 	TMap<QWORD,FHardwareTexture*> Textures;
@@ -544,6 +577,12 @@ public:
 	QWORD			ShadowData;			// What the device gave for the shadows of the light map or mesh being drawn, or 0.
 	DWORD			ShadowKind;			// SCENE_Shadows or SCENE_MeshShadows, which ShadowData is for.
 	UBOOL			OverbrightDraw;		// The vertices being drawn have light past full in Over (PLAN.md M82).
+
+	// Pipelines made ahead (PLAN.md M88): the keys of the pipelines the game
+	// has used, from the file and since, and whether any came since the file
+	// was written.
+	TArray<DWORD>	PipelineKeys;
+	UBOOL			NewPipelines;
 
 	// Constructors.
 	void StaticConstructor();
@@ -594,6 +633,7 @@ public:
 	void RetireTextures();
 	void ReleaseTextures();
 	static DWORD PipelineKey( const FHardwareStates& S, UBOOL Lines );
+	void NotePipeline( DWORD Key );
 
 	// UHardwareRenderDevice interface: the scene shadows are traced against
 	// (TraceScene.cpp).
@@ -631,6 +671,10 @@ public:
 	virtual QWORD TraceActorData( const FTraceActorShadows& Actor ) { return 0; }
 
 	// UHardwareRenderDevice interface: what each device does with its API.
+
+	// Writes the pipelines the device made to its file, if new ones were
+	// made since it was last written (PLAN.md M88).
+	virtual void SavePipelines() {}
 
 	// The API's name, for the log.
 	virtual const TCHAR* ApiName()=0;
