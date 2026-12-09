@@ -381,6 +381,7 @@ FSettingsOverlay::FSettingsOverlay()
 ,	Page( 0 )
 ,	Selected( 1 )
 ,	Paused( 0 )
+,	PauseChecked( NULL )
 ,	RestartDevice( 0 )
 ,	RestartGame( 0 )
 ,	CheckedCommandLine( 0 )
@@ -420,6 +421,7 @@ void FSettingsOverlay::Open( UViewport* InViewport, const TCHAR* PageName )
 	CursorX			= Viewport->SizeX / 2;
 	CursorY			= Viewport->SizeY / 2;
 	SwallowRelease	= IK_None;
+	PauseChecked	= NULL;
 	if( PageName && *PageName )
 	{
 		for( INT i=0; i<ARRAY_COUNT(Pages); i++ )
@@ -444,6 +446,7 @@ void FSettingsOverlay::Close()
 	if( Paused && Info && Info->Pauser==PauserName(V) )
 		Info->Pauser = TEXT("");
 	Paused = 0;
+	PauseChecked = NULL;
 	GConfig->Flush( 0 );
 	debugf( TEXT("Settings: closed") );
 
@@ -465,12 +468,21 @@ void FSettingsOverlay::Close()
 }
 
 //
-// While open, the game stays paused, even if a new level unpaused it.
+// Pauses each level it is open on, once: a new level, which starts
+// unpaused, is paused again, but a level the game itself unpauses is left
+// running. Pausing it again every frame would fight the game, and the audio
+// would stop and start each sound every other frame.
+//
+// The intro levels (the main menu's) are never paused: the HUD unpauses
+// them every tick, as the retail menus over them find.
 //
 void FSettingsOverlay::KeepPaused()
 {
 	ALevelInfo* Info = Viewport && Viewport->Actor ? Viewport->Actor->Level : NULL;
-	if( Info && Info->Pauser==TEXT("") )
+	if( !Info || Info==PauseChecked )
+		return;
+	PauseChecked = Info;
+	if( !Info->bIntroLevel && Info->Pauser==TEXT("") )
 	{
 		Info->Pauser = PauserName( Viewport );
 		Paused = 1;

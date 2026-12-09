@@ -37,6 +37,7 @@ private:
 	INT				Page;				// The page shown.
 	INT				Selected;			// The line picked: 0 is the pages, 1 on the settings.
 	UBOOL			Paused;				// It paused the game, and unpauses it on closing.
+	ALevelInfo*		PauseChecked;		// The level it last paused, or chose not to.
 	UBOOL			RestartDevice;		// A setting waits for the device to start again.
 	UBOOL			RestartGame;		// A setting waits for the game to start again.
 	UBOOL			CheckedCommandLine;
