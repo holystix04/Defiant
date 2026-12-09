@@ -672,6 +672,7 @@ M34 left the settings UI for after 1.0. Every setting since phase 7 lives only i
 - The `SETTINGS` command opens and closes it.
 - The launcher binds F7 to it, and the gamepad's Back button (`Joy7`), where the player's `User.ini` leaves them free, as it binds F12 for METRICS. The retail `User.ini` leaves both free.
 - While it's open, it **pauses the game** as `PAUSE` does, if the game wasn't already paused, and unpauses it on closing.
+- It pauses each level once, and leaves running a level the game unpauses itself. The main menu's intro levels are never paused: their HUD unpauses them every tick, so the retail menus over them don't pause the game either. Pausing again every frame would make the audio stop and start each sound every other frame.
 - The harness never opens it.
 
 **What it shows.** Pages of settings, one setting a line, with its value and a line saying what it does, in words taken from the player's README:

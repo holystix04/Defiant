@@ -51,9 +51,10 @@ there while the game is not running, or in the game's settings overlay.
 
 F7, or the gamepad's Back button (unless you have bound them to something
 else; in the console, SETTINGS), opens the settings overlay over the game,
-which pauses while it is open. Up and down pick a setting, left and right
-or Enter change it, Tab or the shoulder buttons go to the next page, and
-Escape, F7 or B close it; the mouse can point and click too. Each change
+which pauses while it is open (except the main menu, which runs on as it
+does behind the game's own menus). Up and down pick a setting, left and
+right or Enter change it, Tab or the shoulder buttons go to the next page,
+and Escape, F7 or B close it; the mouse can point and click too. Each change
 is saved at once. Most take effect at once; the graphics device's own
 settings take effect as the overlay closes, when the graphics start again,
 and a new render device restarts the game. Each line says which.

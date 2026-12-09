@@ -218,10 +218,16 @@ static FString DeviceSection( UViewport* Viewport )
 	return Viewport->RenDev ? Viewport->RenDev->GetClass()->GetPathName() : FString();
 }
 
-static UBOOL GetFlag( UObject* Object, const TCHAR* Name )
+//
+// Use Reverb, as the audio code reads it: the whole of its UBOOL. The bit
+// its property names is no use here: Miles' bools each have a word of their
+// own, but their bits are numbered as if they shared one (Use Reverb's is
+// 64), and the audio code stores 1 there when it turns reverb on.
+//
+static UBOOL UseReverbOn( UAudioSubsystem* Audio )
 {
-	UBoolProperty* Property = Object ? FindField<UBoolProperty>( Object->GetClass(), Name ) : NULL;
-	return Property && (*(BITFIELD*)((BYTE*)Object + Property->Offset) & Property->BitMask);
+	UBoolProperty* Property = Audio ? FindField<UBoolProperty>( Audio->GetClass(), TEXT("UseReverb") ) : NULL;
+	return Property && *(BITFIELD*)((BYTE*)Audio + Property->Offset)!=0;
 }
 
 //
@@ -269,7 +275,7 @@ static UBOOL ReadSetting( UViewport* Viewport, const FSetting& S, FString& Value
 				return 0;
 			FStringOutputDevice Provider;
 			Audio->Exec( TEXT("GetCurrentSoundProvider"), Provider );
-			Value = appStricmp( *Provider, ReverbProvider )==0 && GetFlag( Audio, TEXT("UseReverb") ) ? TEXT("True") : TEXT("False");
+			Value = appStricmp( *Provider, ReverbProvider )==0 && UseReverbOn( Audio ) ? TEXT("True") : TEXT("False");
 			return 1;
 		}
 	}
@@ -325,9 +331,11 @@ static void WriteSetting( UViewport* Viewport, const FSetting& S, const TCHAR* V
 			UBoolProperty* Property = Audio ? FindField<UBoolProperty>( Audio->GetClass(), TEXT("UseReverb") ) : NULL;
 			if( !Property )
 				return;
+			// Off clears the whole word, which may hold 1 rather than the
+			// property's bit (UseReverbOn).
 			UBOOL On = appStricmp( Value, TEXT("True") )==0;
 			BITFIELD& Bits = *(BITFIELD*)((BYTE*)Audio + Property->Offset);
-			Bits = On ? (Bits | Property->BitMask) : (Bits & ~Property->BitMask);
+			Bits = On ? (Bits | Property->BitMask) : 0;
 			FStringOutputDevice Ignored;
 			Audio->Exec( *FString::Printf( TEXT("SetSoundProvider %s"), On ? ReverbProvider : PlainProvider ), Ignored );
 			Audio->PostEditChange();
@@ -381,6 +389,7 @@ FSettingsOverlay::FSettingsOverlay()
 ,	Page( 0 )
 ,	Selected( 1 )
 ,	Paused( 0 )
+,	PauseChecked( NULL )
 ,	RestartDevice( 0 )
 ,	RestartGame( 0 )
 ,	CheckedCommandLine( 0 )
@@ -420,6 +429,7 @@ void FSettingsOverlay::Open( UViewport* InViewport, const TCHAR* PageName )
 	CursorX			= Viewport->SizeX / 2;
 	CursorY			= Viewport->SizeY / 2;
 	SwallowRelease	= IK_None;
+	PauseChecked	= NULL;
 	if( PageName && *PageName )
 	{
 		for( INT i=0; i<ARRAY_COUNT(Pages); i++ )
@@ -444,6 +454,7 @@ void FSettingsOverlay::Close()
 	if( Paused && Info && Info->Pauser==PauserName(V) )
 		Info->Pauser = TEXT("");
 	Paused = 0;
+	PauseChecked = NULL;
 	GConfig->Flush( 0 );
 	debugf( TEXT("Settings: closed") );
 
@@ -465,12 +476,21 @@ void FSettingsOverlay::Close()
 }
 
 //
-// While open, the game stays paused, even if a new level unpaused it.
+// Pauses each level it is open on, once: a new level, which starts
+// unpaused, is paused again, but a level the game itself unpauses is left
+// running. Pausing it again every frame would fight the game, and the audio
+// would stop and start each sound every other frame.
+//
+// The intro levels (the main menu's) are never paused: the HUD unpauses
+// them every tick, as the retail menus over them find.
 //
 void FSettingsOverlay::KeepPaused()
 {
 	ALevelInfo* Info = Viewport && Viewport->Actor ? Viewport->Actor->Level : NULL;
-	if( Info && Info->Pauser==TEXT("") )
+	if( !Info || Info==PauseChecked )
+		return;
+	PauseChecked = Info;
+	if( !Info->bIntroLevel && Info->Pauser==TEXT("") )
 	{
 		Info->Pauser = PauserName( Viewport );
 		Paused = 1;
