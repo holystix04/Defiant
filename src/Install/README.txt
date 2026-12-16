@@ -36,8 +36,9 @@ folder with a copy of the disc's files. The same option installs the data
 again over an earlier install.
 
 Only the retail disc, version 1.0, is supported for now. If a file on the
-disc doesn't match, the install stops and says which one; System/Install.log
-keeps what it did.
+disc is missing or doesn't match, the install stops and says which one;
+System/Install.log keeps what it did. The intro movie is the exception: a
+disc without it installs the rest, and the game starts without the intro.
 
 Your settings, saves and logs stay in this folder, as they did with the
 original game.
