@@ -11,6 +11,10 @@
 	and put in its place only if its hash is the manifest's. The mark that
 	says the data is installed, System/Installed.sha1, is written last.
 
+	A few files the game can do without, the intro movie, are optional: a
+	disc without them, or with other files by their names, installs the
+	rest (M89).
+
 	The engine hasn't started yet, so this uses the standard library and
 	SDL, not the engine's containers or log.
 =============================================================================*/
@@ -44,6 +48,21 @@ extern const char* const GInstallManifestName;
 extern const char* const GInstallManifest[];
 
 static const char* const Title = "Star Trek: Deep Space Nine - The Fallen";
+
+//
+// Files of the manifest the game runs without, in lower case. The intro
+// movie is one: the launcher plays it only if it is there. A disc that lacks
+// one of these, or has another file by its name, installs without it.
+//
+static const char* const OptionalFiles[] = { "movies/intro.avi" };
+
+static bool IsOptional( const std::string& LowerPath )
+{
+	for( const char* Optional : OptionalFiles )
+		if( LowerPath==Optional )
+			return true;
+	return false;
+}
 
 /*-----------------------------------------------------------------------------
 	Paths and messages.
@@ -167,6 +186,7 @@ struct FInstallItem
 	std::string Sha1;
 	uint64_t Size;
 	const FCabinet::FFile* CabinetFile;	// NULL for a plain file of the source.
+	bool Optional;
 };
 
 //
@@ -285,7 +305,7 @@ struct FInstall
 			std::unique_ptr<FSourceFile> File = Source->Open( Entry.second.first );
 			if( File )
 			{
-				Items.push_back( FInstallItem{ Entry.second.first, Entry.second.second, File->Size(), NULL } );
+				Items.push_back( FInstallItem{ Entry.second.first, Entry.second.second, File->Size(), NULL, IsOptional( Entry.first ) } );
 				Found[Entry.first] = true;
 			}
 		}
@@ -298,22 +318,75 @@ struct FInstall
 				return false;
 			}
 			Log( "The cabinets hold " + std::to_string(Cabinet.Files().size()) + " files" );
+			std::map<const FCabinet::FFile*, bool> Taken;
 			for( const FCabinet::FFile& File : Cabinet.Files() )
 			{
 				auto Entry = Manifest.find( Lower(File.Path) );
 				if( Entry!=Manifest.end() && !Found[Entry->first] )
 				{
-					Items.push_back( FInstallItem{ Entry->second.first, Entry->second.second, File.Size, &File } );
+					Items.push_back( FInstallItem{ Entry->second.first, Entry->second.second, File.Size, &File, IsOptional( Entry->first ) } );
 					Found[Entry->first] = true;
+					Taken[&File] = true;
+				}
+			}
+
+			// A file whose path isn't on this disc may be in another of its
+			// groups or directories: it is taken if it is the only file of
+			// the cabinets with its name that nothing else took. Its hash
+			// still decides whether it is installed.
+			for( const auto& Entry : Manifest )
+			{
+				if( Found[Entry.first] )
+					continue;
+				std::string Name = Entry.first.substr( Entry.first.rfind( '/' )+1 );
+				const FCabinet::FFile* Match = NULL;
+				int Matches = 0;
+				for( const FCabinet::FFile& File : Cabinet.Files() )
+					if( !Taken[&File] && Lower( File.Path.substr( File.Path.rfind( '/' )+1 ) )==Name )
+					{
+						Match = &File;
+						Matches++;
+					}
+				if( Matches==1 )
+				{
+					Log( "No " + Entry.second.first + " in the cabinets; taking " + Match->Path + " for it" );
+					Items.push_back( FInstallItem{ Entry.second.first, Entry.second.second, Match->Size, Match, IsOptional( Entry.first ) } );
+					Found[Entry.first] = true;
+					Taken[Match] = true;
 				}
 			}
 		}
+
+		// What isn't there. The game does without an optional file; the
+		// rest are all named in the log, with what the cabinets hold, so
+		// that a report says how this disc differs.
+		std::vector<std::string> Missing;
+		bool AnyMissing = false;
 		for( const auto& Entry : Manifest )
 			if( !Found[Entry.first] )
 			{
-				Error = Source->Describe() + " has no " + Entry.second.first + ". Is it the game's disc, version " + GInstallManifestName + "?";
-				return false;
+				AnyMissing = true;
+				if( IsOptional( Entry.first ) )
+					Log( Source->Describe() + " has no " + Entry.second.first + "; the game will start without it" );
+				else
+					Missing.push_back( Entry.second.first );
 			}
+		if( AnyMissing )
+			for( const FCabinet::FFile& File : Cabinet.Files() )
+				Log( "  In the cabinets: " + File.Path + " (" + std::to_string(File.Size) + " bytes)" );
+		if( Missing.size() )
+		{
+			for( const std::string& Path : Missing )
+				Log( "Missing: " + Path );
+			Error = Source->Describe() + " has no ";
+			const size_t Shown = 5;
+			for( size_t i=0; i<Missing.size() && i<Shown; i++ )
+				Error += (i ? ", " : "") + Missing[i];
+			if( Missing.size()>Shown )
+				Error += " or " + std::to_string(Missing.size()-Shown) + " other files (System/Install.log lists them all)";
+			Error += ". Is it the game's disc, version " + std::string(GInstallManifestName) + "?";
+			return false;
+		}
 		uint64_t Bytes = 0;
 		for( const FInstallItem& Item : Items )
 			Bytes += Item.Size;
@@ -350,10 +423,18 @@ struct FInstall
 					return File!=NULL;
 				});
 			}
+			if( !Ok && Item.Optional && !Cancel )
+			{
+				// Another file by its name, or one that can't be read: the
+				// game does without it.
+				Log( "Skipped " + Item.Path + ": " + Error );
+				Error.clear();
+				continue;
+			}
 			if( !Ok )
 				return false;
 		}
-		Log( "Installed and checked " + std::to_string(Items.size()) + " files" );
+		Log( "Installed and checked " + std::to_string(Written.size()) + " files" );
 		return true;
 	}
 };
