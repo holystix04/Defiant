@@ -1,9 +1,10 @@
-# The files the installer takes from retail disc v1.0 (PLAN.md §7, M30), as
-# it writes them under the game's folder, in the disc's own case: Maps/,
-# Textures/ and Sounds/, plain files on the disc, and the data in its
-# InstallShield cabinets (system/'s packages, .int files and default inis,
-# mp3/, help/, int/ and movies/). Nothing else is installed, and every file
-# must have its hash here. The executable carries this list (src/Install);
+# The files the installer takes from the European pressing of retail disc
+# v1.0 (PLAN.md §7, M30), as it writes them under the game's folder, in the
+# disc's own case: Maps/, Textures/ and Sounds/, plain files on the disc,
+# and the data in its InstallShield cabinets (system/'s packages, .int files
+# and default inis, mp3/, help/, int/ and movies/). Nothing else is
+# installed, and every file must have its hash here. The executable carries
+# this list (src/Install), and disc-v1.0-us.sha1 for the US pressing (M90);
 # tools/make_test_copy checks a test copy's Maps/, Textures/ and Sounds/
 # against it and takes any that differ from the disc.
 74a9db445d8e4e3760e8782783e0be7184f37aab  Maps/CM01a_SW.dsm

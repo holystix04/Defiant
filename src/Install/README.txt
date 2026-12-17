@@ -12,7 +12,7 @@ What you need
   with X11 or Wayland.
 - On Windows, a graphics driver with Direct3D 12 (feature level 11.0) or
   Vulkan 1.3; on Linux, one with Vulkan 1.3.
-- The retail CD-ROM, version 1.0.
+- The retail CD-ROM, version 1.0: the US or the European disc.
 
 Installing
 ----------
@@ -35,8 +35,10 @@ where <path> is the image somewhere else, the drive the disc is in, or a
 folder with a copy of the disc's files. The same option installs the data
 again over an earlier install.
 
-Only the retail disc, version 1.0, is supported for now. If a file on the
-disc is missing or doesn't match, the install stops and says which one;
+The retail disc, version 1.0, is supported in its US and European
+pressings, which differ in two small files; the install finds out which
+yours is, and System/Installed.sha1 says so on its first line. If a file on
+the disc is missing or doesn't match, the install stops and says which one;
 System/Install.log keeps what it did. The intro movie is the exception: a
 disc without it installs the rest, and the game starts without the intro.
 

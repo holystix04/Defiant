@@ -31,7 +31,7 @@ Update this line when a phase exits.
 ## Game Files
 
 - **The installed game** is found through `DEFIANT_GAME_DIR`; without it, `config/game.toml` gives a default (`~/Games/DS9TheFallen`). Only the tests need it; the build doesn't.
-- **The retail disc image** is found through `DEFIANT_ISO`, with `~/Games/DS9TheFallen.iso` as the default. Disc v1.0 is the version the code was built against. Its layout is in PLAN.md §3.
+- **The retail disc image** is found through `DEFIANT_ISO`, with `~/Games/DS9TheFallen.iso` as the default. Disc v1.0 is the version the code was built against; the installer knows its European pressing (ours) and its US one (M90). Its layout is in PLAN.md §3.
 
 **NO FILES FROM EITHER, AND NOTHING EXTRACTED FROM THEM, SHOULD EVER BE COMMITTED TO THIS REPO.**
 
