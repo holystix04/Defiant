@@ -130,6 +130,18 @@ UBOOL UHardwareRenderDevice::Init( UViewport* InViewport, INT NewX, INT NewY, IN
 	Window = ((UWindowsViewport*)Viewport)->Window;
 	RayTracing = 0;
 	AlphaToCoverage = 0;
+	TraceMuted = TraceEveryRay = 0;
+	FrameGpuMs = -1.f;
+
+	// The benchmark (PLAN.md M92) measures ray tracing whatever the
+	// settings say, and frames that don't wait for the display. Neither
+	// is saved.
+	if( GHarness.Benchmark )
+	{
+		RayTracedShadows = 1;
+		UseVSync		 = 0;
+	}
+	TraceBounce = RayTracedBounce;
 	appStrcpy( NoRayTracing, TEXT("The graphics card can't trace rays.") );
 	if( !StartDevice() )
 	{
@@ -398,6 +410,46 @@ UBOOL UHardwareRenderDevice::Exec( const TCHAR* Cmd, FOutputDevice& Ar )
 			Ar.Logf( i ? TEXT(" %ix%i") : TEXT("%ix%i"), Res(i), Res(i+1) );
 		return 1;
 	}
+	else if( ParseCommand(&Cmd,TEXT("GetGpuTime")) )
+	{
+		// For the benchmark: the last finished frame's time on the GPU, in
+		// milliseconds, or nothing if the device can't say.
+		if( FrameGpuMs>=0.f )
+			Ar.Logf( TEXT("%.4f"), FrameGpuMs );
+		return 1;
+	}
+	else if( ParseCommand(&Cmd,TEXT("RTMODE")) )
+	{
+		// What is ray traced from now on, whatever the settings say, for
+		// comparing and for the benchmark (PLAN.md M92). Nothing is saved.
+		static const TCHAR* Modes[] = { TEXT("OFF"), TEXT("SHADOWS"), TEXT("SOFT"), TEXT("AO"), TEXT("FULL") };
+		if( !RayTracing )
+		{
+			Ar.Log( TEXT("RTMODE: ray-traced shadows are off") );
+			return 1;
+		}
+		if( *Cmd )
+		{
+			INT Mode = INDEX_NONE;
+			for( INT i=0; i<ARRAY_COUNT(Modes); i++ )
+				if( ParseCommand(&Cmd,Modes[i]) )
+					Mode = i;
+			if( Mode==INDEX_NONE )
+			{
+				Ar.Log( TEXT("RTMODE: OFF for no ray tracing; SHADOWS for hard shadows alone; SOFT for soft shadows; AO for hard shadows and ambient occlusion; FULL for soft shadows, ambient occlusion and bounce light; then EVERYRAY to trace the rays that can't change a pixel as well") );
+				return 1;
+			}
+			TraceMuted			 = Mode==0;
+			RayTracedSoftShadows = Mode==2 || Mode==4;
+			RayTracedAO			 = Mode==3 || Mode==4;
+			RayTracedBounce		 = Mode==4 ? (TraceBounce>0.f ? TraceBounce : 2.f) : 0.f;
+			TraceEveryRay		 = ParseCommand(&Cmd,TEXT("EVERYRAY"));
+		}
+		Ar.Logf( TEXT("RTMODE %s%s"),
+			TraceMuted ? Modes[0] : RayTracedSoftShadows ? (RayTracedAO ? Modes[4] : Modes[2]) : RayTracedAO ? Modes[3] : Modes[1],
+			TraceEveryRay ? TEXT(" EVERYRAY") : TEXT("") );
+		return 1;
+	}
 	else if( ParseCommand(&Cmd,TEXT("RTDEBUG")) )
 	{
 		// What ray-traced shadows (PLAN.md M78) see, over the frame.
@@ -441,7 +493,7 @@ void UHardwareRenderDevice::Lock( FPlane InFlashScale, FPlane InFlashFog, FPlane
 	HitSize		= InHitSize;
 	StatSurfs = StatPolys = StatTiles = StatBatches = StatUploads = 0;
 	ShadowData = 0;
-	if( RayTracing )
+	if( Tracing() )
 		StartTraceFrame();
 	BeginFrame( ScreenClear );
 	BatchStateValid	= 0;
@@ -453,7 +505,7 @@ void UHardwareRenderDevice::Unlock( UBOOL Blit )
 {
 	guard(UHardwareRenderDevice::Unlock);
 	FlushBatch();
-	if( RayTracing )
+	if( Tracing() )
 	{
 		EndTraceFrame();
 		TraceFrame();
@@ -491,7 +543,7 @@ void UHardwareRenderDevice::GetStats( TCHAR* Result )
 	guard(UHardwareRenderDevice::GetStats);
 	appSprintf( Result, TEXT("surf=%03i poly=%03i tile=%03i batches=%03i uploads=%03i textures=%i"),
 		StatSurfs, StatPolys, StatTiles, StatBatches, StatUploads, Textures.Num() );
-	if( RayTracing )
+	if( Tracing() )
 		appSprintf( Result + appStrlen(Result), TEXT(" traced: lights=%i meshes=%i meshtris=%i lightmaps=%i clear=%i"),
 			Trace.Lights.Num(), Trace.Meshes.Num(), Trace.MeshGeometry.NumTris(), Trace.Surfaces.Num(), Trace.ClearSurfaces );
 	unguard;
@@ -763,7 +815,7 @@ void UHardwareRenderDevice::DrawComplexSurface( FSceneNode* Frame, FSurfaceInfo&
 
 	// The shadows traced on its light map (PLAN.md M78), if Render gave its
 	// lights.
-	QWORD Shadows = RayTracing ? TraceSurfaceShadows( Frame, Surface, Facet ) : 0;
+	QWORD Shadows = Tracing() ? TraceSurfaceShadows( Frame, Surface, Facet ) : 0;
 	ShadowKind = SCENE_Shadows;
 
 	if( UseMultitexture && Surface.LightMap!=NULL && Surface.MacroTexture==NULL )
@@ -1029,7 +1081,7 @@ void UHardwareRenderDevice::DrawGouraudPolygon( FSceneNode* Frame, FTextureInfo&
 	SetBlending( PolyFlags );
 
 	// The shadows traced on a mesh (PLAN.md M78), if Render gave its lights.
-	ShadowData = RayTracing ? TraceActorShadows( PolyFlags ) : 0;
+	ShadowData = Tracing() ? TraceActorShadows( PolyFlags ) : 0;
 	ShadowKind = SCENE_MeshShadows;
 
 	// With light past the original's ceiling (PLAN.md M82), Render lights a

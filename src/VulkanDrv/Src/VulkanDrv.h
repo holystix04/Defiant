@@ -119,6 +119,13 @@ class UVulkanRenderDevice : public UHardwareRenderDevice
 	VkSemaphore			AcquireSemaphore;
 	UBOOL				FrameSubmitted;		// FrameFence is still to be waited for.
 
+	// The GPU's clock, for FrameGpuMs: read when a frame's drawing begins
+	// (0) and ends (1), and when its uploads begin (2), which come first.
+	VkQueryPool			TimeQueries;		// Or none, if the queue has no clock.
+	DOUBLE				TimeScale;			// Milliseconds a tick.
+	QWORD				TimeMask;			// The bits of a reading that count.
+	UBOOL				TimedUploads;		// The frame in flight had uploads.
+
 	// Memory for one frame.
 	TArray<FVulkanStreamChunk> Stream;
 	INT					StreamChunk;

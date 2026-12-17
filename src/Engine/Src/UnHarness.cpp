@@ -63,6 +63,7 @@ FHarness::FHarness()
 ,	Recording	( 0 )
 ,	Replaying	( 0 )
 ,	Realtime	( 0 )
+,	Benchmark	( 0 )
 ,	Rate		( 30.f )
 ,	Seed		( 1 )
 ,	Frame		( 0 )
@@ -137,6 +138,11 @@ void FHarness::Init( const TCHAR* CmdLine )
 		Parse( CmdLine, TEXT("HARNESSSHOTCOUNT="), ShotCount );
 		LoadShots();
 		Active = 1;
+	}
+	if( ParseParam( CmdLine, TEXT("BENCHMARK") ) )
+	{
+		GBenchmark.Init( CmdLine );
+		Benchmark = Active = 1;
 	}
 	if( !Active )
 		return;
@@ -331,6 +337,8 @@ void FHarness::EndFrame( UEngine* Engine )
 
 	if( RecordAr )
 		RecordAr->Flush();
+	if( Benchmark )
+		GBenchmark.EndFrame( Engine, Viewport, Level );
 
 	// Time to stop?
 	UBOOL Stop = 0;
@@ -600,11 +608,10 @@ static FLOAT OpenView( ULevel* Level, const FVector& Location, INT& BestYaw )
 // Choose cameras from the map: its player starts first, then other
 // navigation points spread evenly through the actor list, each at eye height
 // in open space and, but for the player starts, facing the most open way.
-// The list is written to ShotFile so that later runs use the same cameras.
 //
-void FHarness::ChooseShots( ULevel* Level )
+void FHarness::ChooseCameras( ULevel* Level, INT Count, TArray<FHarnessShot>& Cameras )
 {
-	guard(FHarness::ChooseShots);
+	guard(FHarness::ChooseCameras);
 	TArray<AActor*> Starts, Others;
 	for( INT i=0; i<Level->Actors.Num(); i++ )
 	{
@@ -618,7 +625,7 @@ void FHarness::ChooseShots( ULevel* Level )
 	// the list, so that the first ones taken are spread across it; a point
 	// near one already taken adds nothing.
 	TArray<AActor*> Candidates = Starts;
-	INT Stride = Max( 1, Others.Num() / Max(1,ShotCount) );
+	INT Stride = Max( 1, Others.Num() / Max(1,Count) );
 	for( INT Offset=0; Offset<Stride; Offset++ )
 		for( INT j=Offset; j<Others.Num(); j+=Stride )
 			Candidates.AddItem( Others(j) );
@@ -626,7 +633,7 @@ void FHarness::ChooseShots( ULevel* Level )
 	// it looks, adds nothing either.
 	TArray<AActor*> Chosen;
 	TArray<INT> Yaws;
-	for( INT k=0; k<Candidates.Num() && Chosen.Num()<ShotCount; k++ )
+	for( INT k=0; k<Candidates.Num() && Chosen.Num()<Count; k++ )
 	{
 		AActor* A = Candidates(k);
 		UBOOL Near = 0;
@@ -639,22 +646,38 @@ void FHarness::ChooseShots( ULevel* Level )
 		Yaws.AddItem( A->IsA(APlayerStart::StaticClass()) ? A->Rotation.Yaw : Yaw );
 	}
 
-	FArchive* Ar = GFileManager->CreateFileWriter( *ShotFile, FILEWRITE_EvenIfReadOnly );
-	if( !Ar )
-		appErrorf( TEXT("Harness: can't write %s"), *ShotFile );
-	HarnessWrite( Ar, TEXT("# Cameras chosen by the harness on %s at frame %i.\r\n"), Level->GetOuter()->GetName(), Frame );
+	Cameras.Empty();
 	for( INT n=0; n<Chosen.Num(); n++ )
 	{
 		AActor* A = Chosen(n);
 		FHarnessShot Shot;
 		appMemzero( &Shot, sizeof(Shot) );
-		Shot.Frame          = ShotStart + (n+1)*(ShotSettle+1);
 		Shot.Location       = A->Location + FVector(0,0,32);
 		Shot.Rotation.Yaw   = Yaws(n);
 		Shot.Rotation.Pitch = 0;
 		Shot.Rotation.Roll  = 0;
 		appSprintf( Shot.Name, TEXT("%02i_%s"), n, A->GetName() );
-		Shots.AddItem( Shot );
+		Cameras.AddItem( Shot );
+	}
+	unguard;
+}
+
+//
+// Choose the run's cameras, each held ShotSettle frames before its capture.
+// The list is written to ShotFile so that later runs use the same cameras.
+//
+void FHarness::ChooseShots( ULevel* Level )
+{
+	guard(FHarness::ChooseShots);
+	ChooseCameras( Level, ShotCount, Shots );
+	FArchive* Ar = GFileManager->CreateFileWriter( *ShotFile, FILEWRITE_EvenIfReadOnly );
+	if( !Ar )
+		appErrorf( TEXT("Harness: can't write %s"), *ShotFile );
+	HarnessWrite( Ar, TEXT("# Cameras chosen by the harness on %s at frame %i.\r\n"), Level->GetOuter()->GetName(), Frame );
+	for( INT n=0; n<Shots.Num(); n++ )
+	{
+		FHarnessShot& Shot = Shots(n);
+		Shot.Frame = ShotStart + (n+1)*(ShotSettle+1);
 		HarnessWrite( Ar, TEXT("shot %i %s %.9g %.9g %.9g %i %i %i\r\n"), Shot.Frame, Shot.Name,
 			Shot.Location.X, Shot.Location.Y, Shot.Location.Z,
 			Shot.Rotation.Pitch, Shot.Rotation.Yaw, Shot.Rotation.Roll );
@@ -683,6 +706,8 @@ UBOOL FHarness::ViewOverride( FVector& Location, FRotator& Rotation )
 {
 	if( !Active )
 		return 0;
+	if( Benchmark )
+		return GBenchmark.ViewOverride( Location, Rotation );
 	FHarnessShot* Shot = CurrentShot();
 	if( !Shot )
 		return 0;

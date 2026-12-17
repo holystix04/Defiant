@@ -45,7 +45,9 @@ public:
 						(	!Parse(appCmdLine(), TEXT("LOG="), Filename+appStrlen(Filename), ARRAY_COUNT(Filename)-appStrlen(Filename) )
 						&&	!Parse(appCmdLine(), TEXT("ABSLOG="), Filename, ARRAY_COUNT(Filename) ) )
 						{
-							appStrcat( Filename, appPackage() );
+							// The benchmark's log is its own (PLAN.md M92), so
+							// that playing afterwards doesn't write over it.
+							appStrcat( Filename, ParseParam(appCmdLine(), TEXT("BENCHMARK")) ? TEXT("Benchmark") : appPackage() );
 							appStrcat( Filename, TEXT(".log") );
 						}
 					}
