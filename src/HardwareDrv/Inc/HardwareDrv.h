@@ -376,6 +376,7 @@ enum ETraceDebug
 	TRACEDEBUG_Lights,	// How many lights each pixel of a light map or a mesh traces, from none (grey) to four (red).
 	TRACEDEBUG_BVH,		// What the eye's rays hit in the acceleration structures.
 	TRACEDEBUG_AO,		// The ambient occlusion alone, from black (all of it) to white (none).
+	TRACEDEBUG_Rays,	// How many rays each pixel of a light map or a mesh traces: black for none, and a step brighter for each.
 };
 
 // The most lights a surface's shadows are traced from: the strongest of its

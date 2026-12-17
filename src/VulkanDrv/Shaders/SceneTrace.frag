@@ -132,6 +132,8 @@ const uint MaxActorLights = 4u;
 const uint DebugShadow	= 1u;
 const uint DebugLights	= 2u;
 const uint DebugAO		= 4u;
+const uint DebugRays	= 5u;
+const float RaysStep	= 4.0;	// How much brighter, in 255, each ray makes RTDEBUG RAYS' pixel.
 
 // Soft shadows and ambient occlusion (PLAN.md M79).
 const uint	SoftSamples	= 4u;		// Rays a pixel traces to each light's sphere.
@@ -160,6 +162,9 @@ const float Pi				= 3.14159265;
 // What RTDEBUG shows in place of the pixel, if anything.
 bool TraceDebugShown = false;
 vec3 TraceDebugColor = vec3( 0.0 );
+
+// How many rays the pixel has traced, for RTDEBUG RAYS.
+int TraceRays = 0;
 
 //
 // UnLight.cpp's sine and cosine tables (FGlobalMath), by their index: 65536
@@ -320,6 +325,7 @@ bool Blocked( FTraceFrame Frame, vec3 Start, vec3 Dir, float Far, uint Mask, uin
 	uint Flags = gl_RayFlagsTerminateOnFirstHitEXT | (Filter ? gl_RayFlagsNoOpaqueEXT : gl_RayFlagsNoneEXT);
 	rayQueryEXT Query;
 	rayQueryInitializeEXT( Query, Scene, Flags, Mask, Start, 0.0, Dir, Far );
+	TraceRays++;
 	while( rayQueryProceedEXT(Query) )
 	{
 		uint Hit = rayQueryGetIntersectionInstanceCustomIndexEXT( Query, false );
@@ -348,6 +354,7 @@ float Nearest( FTraceFrame Frame, vec3 Start, vec3 Dir, float Far, uint Ignore )
 	uint Flags = Ignore!=NoInstance ? gl_RayFlagsNoOpaqueEXT : gl_RayFlagsNoneEXT;
 	rayQueryEXT Query;
 	rayQueryInitializeEXT( Query, Scene, Flags, MaskAll, Start, 0.0, Dir, Far );
+	TraceRays++;
 	while( rayQueryProceedEXT(Query) )
 	{
 		if( rayQueryGetIntersectionInstanceCustomIndexEXT(Query, false)==Ignore )
@@ -494,7 +501,9 @@ vec3 PixelInWorld( vec4 Origin, vec4 XAxis, vec4 YAxis, vec4 ZAxis, out float Z 
 
 //
 // RTDEBUG's views: what was lit, Before, with what the shadows took off it
-// in red, or how many lights were traced, from none (grey) to four (red).
+// in red, or how many lights were traced, from none (grey) to four (red),
+// or how many rays, from none (black), each a step of grey (RaysStep in
+// 255) brighter.
 //
 void ShowTraceDebug( uint Debug, vec3 Before, vec3 After, int Traced )
 {
@@ -517,6 +526,11 @@ void ShowTraceDebug( uint Debug, vec3 Before, vec3 After, int Traced )
 			vec3( 1.0, 0.2, 0.2 )
 		);
 		TraceDebugColor = Counts[clamp(Traced, 0, 4)] * (0.4 + 0.6 * min(dot(Before, Luma), 1.0));
+		TraceDebugShown = true;
+	}
+	else if( Debug==DebugRays )
+	{
+		TraceDebugColor = vec3( float(TraceRays) * (RaysStep/255.0) );
 		TraceDebugShown = true;
 	}
 }

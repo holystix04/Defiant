@@ -401,7 +401,7 @@ UBOOL UHardwareRenderDevice::Exec( const TCHAR* Cmd, FOutputDevice& Ar )
 	else if( ParseCommand(&Cmd,TEXT("RTDEBUG")) )
 	{
 		// What ray-traced shadows (PLAN.md M78) see, over the frame.
-		static const TCHAR* Modes[] = { TEXT("OFF"), TEXT("SHADOW"), TEXT("LIGHTS"), TEXT("BVH"), TEXT("AO") };
+		static const TCHAR* Modes[] = { TEXT("OFF"), TEXT("SHADOW"), TEXT("LIGHTS"), TEXT("BVH"), TEXT("AO"), TEXT("RAYS") };
 		if( !RayTracing )
 		{
 			Ar.Log( TEXT("RTDEBUG: ray-traced shadows are off") );
@@ -415,7 +415,7 @@ UBOOL UHardwareRenderDevice::Exec( const TCHAR* Cmd, FOutputDevice& Ar )
 					Mode = i;
 			if( Mode==INDEX_NONE )
 			{
-				Ar.Log( TEXT("RTDEBUG: OFF; SHADOW for what the shadows take off the light maps; LIGHTS for how many lights a pixel traces; BVH for what the eye's rays hit; AO for the ambient occlusion alone") );
+				Ar.Log( TEXT("RTDEBUG: OFF; SHADOW for what the shadows take off the light maps; LIGHTS for how many lights a pixel traces; BVH for what the eye's rays hit; AO for the ambient occlusion alone; RAYS for how many rays a pixel traces") );
 				return 1;
 			}
 			TraceDebug = Mode;

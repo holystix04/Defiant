@@ -529,7 +529,7 @@ With `RayTracedShadows` on, the first two cast shadows, and meshes are shadowed 
 **The setting.**
 - `RayTracedShadows` (False by default) is registered by `UHardwareRenderDevice` beside `MultiSamples`, so both devices' sections have it, and the launcher adds it to the ini (M75).
 - It lives in the ini only: the retail menus can't gain widgets (M34).
-- `RTDEBUG [OFF|SHADOW|LIGHTS|BVH]` shows the shadow mask, the lights per pixel, or the acceleration structure's hits.
+- `RTDEBUG [OFF|SHADOW|LIGHTS|BVH|RAYS]` shows the shadow mask, the lights per pixel, the acceleration structure's hits, or the rays per pixel (a step of grey each).
 
 **Tests.**
 - The gates run with the setting off and must pass unchanged.
