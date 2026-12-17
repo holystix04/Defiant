@@ -135,10 +135,13 @@ struct FVulkanTraceSurface
 	DWORD	FrameLights;	// How many lights the frame has.
 	DWORD	Frame[2];		// The frame's tables (FVulkanTraceFrame), by their address.
 	DWORD	Masked;			// It is masked: its rays start towards the light.
-	// Then NumLights lights, each its index in the frame's, with the top bit
-	// set if its light map has the Bsp's shadows in it.
+	DWORD	Traced;			// How many of its lights a ray could take from it: with none, the shader traces nothing (PLAN.md M91).
+	// Then NumLights lights, each its index in the frame's, with TRACE_BAKED
+	// if its light map has the Bsp's shadows in it, and TRACE_CLEAR as well
+	// if no mover or mesh can stand in its way (FTraceSurface::Clear).
 };
 #define TRACE_BAKED		0x80000000
+#define TRACE_CLEAR		0x40000000
 
 //
 // A mesh's shadows, as SceneTrace.frag reads them (std430): the view it is
@@ -908,8 +911,9 @@ void UVulkanRenderDevice::BuildTraceScene()
 	}
 
 	// The lights the frame's shadows were traced from, now that its meshes
-	// are known.
+	// are known, and which of each light map's nothing stands in the way of.
 	WriteTraceLights();
+	WriteClearLights();
 
 	// The instances: the Bsp, its masked triangles, the movers that are
 	// shown, and the meshes; and with each, in the frame's table, its masked
@@ -1109,10 +1113,46 @@ QWORD UVulkanRenderDevice::TraceSurfaceData( const FTraceSurface& S )
 	R->Bounce[1]	= S.Bounce.Y;
 	R->Bounce[2]	= S.Bounce.Z;
 	R->Bounce[3]	= 0.f;
+
+	// Its lights: all traced, until the frame's meshes are known
+	// (WriteClearLights).
+	R->Traced		= S.NumLights;
 	DWORD* Lights = (DWORD*)(R+1);
 	for( INT i=0; i<S.NumLights; i++ )
 		Lights[i] = (DWORD)S.Lights[i] | (S.Baked[i] ? TRACE_BAKED : 0);
+	TraceSurfaceRecords.AddItem( R );
 	return Address;
+	unguard;
+}
+
+//
+// The frame's meshes are known, and with them which lights of each light
+// map drawn in it nothing can stand in the way of (FTraceSurface::Clear):
+// its record's lights are written again with that, and how many are left
+// that a ray could take light from. The records are in the frame's memory,
+// which is only ever written, so nothing is read back from them.
+//
+void UVulkanRenderDevice::WriteClearLights()
+{
+	guard(UVulkanRenderDevice::WriteClearLights);
+	if( TraceSurfaceRecords.Num()!=Trace.Surfaces.Num() )
+		return;
+	for( INT s=0; s<TraceSurfaceRecords.Num(); s++ )
+	{
+		const FTraceSurface& S = Trace.Surfaces(s);
+		if( !S.Clear )
+			continue;
+		FVulkanTraceSurface* R = (FVulkanTraceSurface*)TraceSurfaceRecords(s);
+		DWORD* Lights = (DWORD*)(R+1);
+		DWORD Traced = 0;
+		for( INT i=0; i<S.NumLights; i++ )
+		{
+			UBOOL Clear = S.Baked[i] && (S.Clear & (1u<<i));
+			Lights[i] = (DWORD)S.Lights[i] | (S.Baked[i] ? TRACE_BAKED : 0) | (Clear ? TRACE_CLEAR : 0);
+			Traced += !Clear;
+		}
+		R->Traced = Traced;
+	}
 	unguard;
 }
 

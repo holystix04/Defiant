@@ -1526,6 +1526,7 @@ void UVulkanRenderDevice::BeginFrame( FPlane ScreenClear )
 	TraceLightsAddress	= 0;
 	TraceFrameRecord	= NULL;
 	TraceFrameAddress	= 0;
+	TraceSurfaceRecords.Empty( TraceSurfaceRecords.Num() );
 	unguard;
 }
 

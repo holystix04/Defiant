@@ -318,6 +318,7 @@ struct FTraceMover
 	AMover*			Actor;
 	UModel*			Brush;			// Actor's, when it was taken.
 	FTraceGeometry	Geometry;
+	FBox			Bounds;			// A box round its corners, in the brush's space.
 	FLOAT			ToWorld[3][4];	// From the brush's space to the world's: three rows of x, y, z and a translation.
 	UBOOL			Visible;		// It is in the level this frame, and not hidden.
 };
@@ -397,7 +398,23 @@ struct FTraceSurface
 	INT			Lights[TRACE_SURFACE_LIGHTS];	// By their index in the frame's Lights.
 	UBOOL		Baked[TRACE_SURFACE_LIGHTS];	// The light map has the Bsp's shadows in this light.
 	FVector		Bounce;		// The most bounce light gives back where the shadows take light off (PLAN.md M80); nothing without it.
+
+	// What says which rays needn't be traced (PLAN.md M91).
+	FBox		Bounds;		// A box round wherever its pixels can be in the world, as it is drawn; not valid where that isn't known.
+	FLOAT		StartOff;	// How far from its pixel a ray starts, at most.
+	DWORD		Clear;		// A bit a light: one with Baked that no mover or mesh can stand in the way of, anywhere in Bounds, this frame. Known once the frame's meshes are (FindClearLights).
 };
+
+// How far outside its polygon, in pixels, a pixel that traces can be: one
+// that the polygon covers some samples of, or one of a 2x2 block that it
+// covers part of, which soft shadows and ambient occlusion trace whole
+// (PLAN.md M79). The shader finds such a pixel on the polygon's plane.
+#define TRACE_PIXEL_MARGIN		2.f
+
+// The furthest from its pixel a ray may start for FindClearLights to say
+// anything about the surface: further (a surface very far away) and all its
+// rays are traced.
+#define TRACE_MAX_START_OFF		40.f
 
 // The most lights a mesh's shadows are traced from: the strongest of those
 // that light it, where it stands.
@@ -443,6 +460,11 @@ struct FTraceScene
 	TArray<FTraceLightRoom> LightRooms;	// With soft shadows, each light's room, as Lights has them.
 	TMap<AActor*,FTraceLightRoom> RoomCache;	// The rooms measured in the level, by the light's actor.
 	UBOOL				Reported;	// The first frame of the level has been logged.
+
+	// The light maps drawn with shadows this frame, in the order the device
+	// was given them (TraceSurfaceData): their Clear is known at its end.
+	TArray<FTraceSurface> Surfaces;
+	INT					ClearSurfaces;	// How many of them had lights, all clear, in the last frame: those traced no shadows.
 
 	// The surface about to be drawn: its light map's lights, as Render gave
 	// them (TraceSurface), and the mover it is part of.
@@ -645,6 +667,7 @@ public:
 	void PlaceTraceMovers();
 	void StartTraceFrame();
 	void EndTraceFrame();
+	void FindClearLights();
 	void MakeTraceView( FSceneNode* Frame, FTraceView& View );
 	QWORD TraceSurfaceShadows( FSceneNode* Frame, FSurfaceInfo& Surface, FSurfaceFacet& Facet );
 	QWORD TraceActorShadows( DWORD PolyFlags );

@@ -492,8 +492,8 @@ void UHardwareRenderDevice::GetStats( TCHAR* Result )
 	appSprintf( Result, TEXT("surf=%03i poly=%03i tile=%03i batches=%03i uploads=%03i textures=%i"),
 		StatSurfs, StatPolys, StatTiles, StatBatches, StatUploads, Textures.Num() );
 	if( RayTracing )
-		appSprintf( Result + appStrlen(Result), TEXT(" traced: lights=%i meshes=%i meshtris=%i"),
-			Trace.Lights.Num(), Trace.Meshes.Num(), Trace.MeshGeometry.NumTris() );
+		appSprintf( Result + appStrlen(Result), TEXT(" traced: lights=%i meshes=%i meshtris=%i lightmaps=%i clear=%i"),
+			Trace.Lights.Num(), Trace.Meshes.Num(), Trace.MeshGeometry.NumTris(), Trace.Surfaces.Num(), Trace.ClearSurfaces );
 	unguard;
 }
 
