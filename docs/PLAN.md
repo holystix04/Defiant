@@ -88,6 +88,7 @@ Surveyed 2026-11-28. The disc is an ISO 9660 image with Joliet names, 658 MB.
   - the Windows binaries;
   - the installer's own files.
 - **Disc v1.0 is the version the decompilation was built against.** Its native binaries are byte-identical to the installed ones we matched; the only exception is the no-CD-patched `DS9.exe`.
+- **Disc v1.0 comes in two pressings** of one build (M90). Ours is the European one. The US one, which the installed game we matched came from, differs in `int/Classes.int` (`bShowInternational=FALSE`) and `help/Help.htm` (its build line ends `-US`, not `-EU-sr`). It has no `movies/intro.avi`, and its `DS9.exe` and `license.txt`, which aren't installed, differ too.
 - **The intro, `movies/intro.avi`, exists only on the disc.** It is Cinepak 640×480 video with 16-bit 44.1 kHz stereo PCM audio.
 
 ## 4. Architecture
@@ -279,16 +280,17 @@ Nothing else ships. There are no DLLs, because the build is static.
 
 ### Verification instead of a CD check (M30)
 
-- **A committed per-file SHA-1 manifest** lists every file we extract from disc v1.0: `config/disc-v1.0.sha1`, which the build puts into the executable. Hash lists are allowed under Hard Rule 1.
+- **A committed per-file SHA-1 manifest** for each pressing lists every file we extract from it: `config/disc-v1.0.sha1` for the European disc v1.0 and `config/disc-v1.0-us.sha1` for the US one (M90). The build puts both into the executable. Hash lists are allowed under Hard Rule 1.
   - It is also the list of what is extracted: a file it doesn't name stays on the disc.
   - `tools/make_test_copy` checks the test copy's `Maps/`, `Textures/` and `Sounds/` against it.
 - **Every extracted file is checked against it** as it is written, beside its place, and goes into its place only if it matches. Any mismatch stops the install, except for an optional file (M89).
+- **The install finds the pressing as it goes** (M90). It starts with every pressing whose files are all on the disc, and each file written keeps only those whose manifest has its hash; optional files come last, so they never decide. A file that none of them has stops the install, so the installed files are all of one pressing, even on a disc that mixes them.
 - **The intro movie, `movies/intro.avi`, is optional** (M89). A disc without it, or with another file by its name, installs everything else, and the launcher skips the intro. Not finding the movie stopped installs from players' own discs (issue #26).
 - **A file not found at its path in the cabinets** is taken from another group or directory if it is the only cabinet file by its name; its hash still decides. When files are missing, the error names them all (the first five in the message box, every one in `System/Install.log`), and the log lists what the cabinets hold.
-- **The data counts as installed** when `System/Installed.sha1` names the manifest. The installer writes it last: the manifest's name, then each file as written with its hash, which `sha1sum -c` can check again. Test copies made with `--overlay` get it from `tools/make_test_copy`. Without it, the game installs before it starts, or tells the player how.
+- **The data counts as installed** when `System/Installed.sha1` names one of the manifests. The installer writes it last: the name of the disc's manifest, then each file as written with its hash, which `sha1sum -c` can check again. Test copies made with `--overlay` get it from `tools/make_test_copy`. Without it, the game installs before it starts, or tells the player how.
 - **Known whole-ISO hashes would only be a fast path** that skips per-file hashing, never a requirement, because two rips of one disc can differ. There is none yet: hashing each file costs no more than hashing the image.
 - **The runtime CD check goes**, along with the `GCdPath` fallback search (`UnEngineWin.h`, `UnMisc.cpp`, `UnPawn.cpp`).
-- **Only disc v1.0 is supported for now.** Other pressings or locales get added as further manifests if they turn up.
+- **Only disc v1.0 is supported for now,** in its European and US pressings. Other pressings or locales get added as further manifests if they turn up, from a dump whose provenance can be checked (M90).
 
 ### Files at run time
 
@@ -468,7 +470,7 @@ The new settings live in the ini (§5); the player's `README.txt` lists them.
 | Fire's self-modifying asm has subtle effects a C rewrite misses | Screenshot comparisons on maps with fire and water textures, plus a dedicated texture-dump test of the procedural textures |
 | The screenshot reference (D3D7 under Wine) isn't stable from run to run | Fixed seeds and times, the virtual desktop, and a tolerance per comparison. Any flaky camera gets re-recorded |
 | The miniaudio shim differs audibly (reverb, filters, 3D providers) | Shim the calls the game actually makes; check by ear at each phase exit |
-| Another pressing of the disc differs from v1.0 | Add a manifest per version once one is confirmed; until then such discs are refused with a clear message |
+| Another pressing of the disc differs from v1.0 | Add a manifest per version once one is confirmed, as the US pressing's was (M90); until then such discs are refused with a clear message |
 | msvc-wine or the Vulkan stack is fragile under the Linux developer setup | CI builds with real MSVC on Windows runners; lavapipe is used only for headless runs |
 
 ## 12. Open decisions after 1.0
@@ -863,3 +865,4 @@ Decided in the planning session on 2026-11-28. The numbers follow that session's
 | M87 | (2026-12-08) `SmoothMaskedEdges` (True by default, both devices) turns on alpha-to-coverage for alpha-tested draws that don't blend, when `MultiSamples` is above 1. The shader writes alpha sharpened round the original's threshold of 127 rather than discarding, so masked shapes stay the same and only their edges smooth. With one sample, nothing changes. |
 | M88 | (2026-12-08) Both devices keep their pipelines on disk (`System/VulkanDrv.cache`, a `VkPipelineCache`; `System/D3D12Drv.cache`, an `ID3D12PipelineLibrary`) with the pipeline keys the game has used, and make those pipelines when the device starts, before the first frame. A file whose header or driver doesn't match is set aside. There is no setting; deleting the file resets it. |
 | M89 | (2026-12-16) The installer treats the intro movie, `movies/intro.avi`, as optional, since the launcher already plays it only when it is there: a disc without it, or with another file by its name, installs everything else, and the log says so. A manifest file that isn't at its path in the cabinets is taken from the one cabinet file with its name, if there is exactly one; its hash still decides. A failed install names every missing file and logs the cabinets' contents, so a report shows how a pressing differs. Players' discs without the movie at `movies/intro.avi` couldn't install at all (issue #26) |
+| M90 | (2026-12-16) The installer knows the US pressing of disc v1.0 as well as the European one, with a manifest of its own, `config/disc-v1.0-us.sha1`; both are built in. The two are one build and differ in `int/Classes.int` and `help/Help.htm` only, and the US disc has no intro movie (M89). The install keeps the pressings whose files are all on the disc and narrows them by each file's hash as it writes it, optional files last; the mark names the one left. The US manifest comes from the Redump dump "Star Trek - Deep Space Nine - The Fallen (USA)", which matches an independent ISO of the same disc, a player's own disc, and the installed game the decompilation matched. Players' US discs stopped at `int/Classes.int` (issue #26) |

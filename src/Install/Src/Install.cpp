@@ -2,14 +2,21 @@
 	Install.cpp: installing the game's data from the retail disc (Install.h,
 	PLAN.md §7).
 
-	The manifest (config/disc-v1.0.sha1, built into the executable) lists
-	every file the installer writes, with its SHA-1. It decides what is
-	taken: a file of the disc that it doesn't list (a Windows binary, the
-	installer's own files) is left on the disc. Maps/, Textures/ and Sounds/
-	are plain files on the disc; the rest comes out of its cabinets
-	(Cabinet.h). Each file is written beside its place, hashed as it goes,
-	and put in its place only if its hash is the manifest's. The mark that
-	says the data is installed, System/Installed.sha1, is written last.
+	A manifest (config/disc-*.sha1, built into the executable) lists every
+	file the installer writes from one pressing of the disc, with its SHA-1.
+	It decides what is taken: a file of the disc that it doesn't list (a
+	Windows binary, the installer's own files) is left on the disc. Maps/,
+	Textures/ and Sounds/ are plain files on the disc; the rest comes out of
+	its cabinets (Cabinet.h). Each file is written beside its place, hashed
+	as it goes, and put in its place only if its hash is the manifest's. The
+	mark that says the data is installed, System/Installed.sha1, is written
+	last, and names the manifest.
+
+	There is a manifest per pressing (M90): the European disc v1.0 and the
+	US one, which differ in a few files. The install starts with every
+	pressing whose files are all on the disc, and each file it writes keeps
+	those whose hash it has; a file that none of them has stops it. So the
+	files installed all come from one pressing, which the mark names.
 
 	A few files the game can do without, the intro movie, are optional: a
 	disc without them, or with other files by their names, installs the
@@ -42,10 +49,28 @@
 
 namespace fs = std::filesystem;
 
-// The manifest, from config/disc-v1.0.sha1 (cmake/embed_lines.cmake): its
-// name, and its lines, "<sha1>  <path>", up to a NULL.
+// The manifests, from config/disc-v1.0.sha1 and config/disc-v1.0-us.sha1
+// (cmake/embed_lines.cmake): each one's name, and its lines,
+// "<sha1>  <path>", up to a NULL.
 extern const char* const GInstallManifestName;
 extern const char* const GInstallManifest[];
+extern const char* const GInstallManifestUsName;
+extern const char* const GInstallManifestUs[];
+
+struct FManifest
+{
+	const char* Name;
+	const char* const* Lines;
+};
+
+//
+// The pressings the installer knows, in the order a disc is tried against
+// them; the first is the disc the decompilation was built against.
+//
+static std::vector<FManifest> Manifests()
+{
+	return { { GInstallManifestName, GInstallManifest }, { GInstallManifestUsName, GInstallManifestUs } };
+}
 
 static const char* const Title = "Star Trek: Deep Space Nine - The Fallen";
 
@@ -145,7 +170,7 @@ static fs::path PlaceOf( const fs::path& Root, const std::string& Path )
 -----------------------------------------------------------------------------*/
 
 //
-// Whether the mark is there and names this executable's manifest.
+// Whether the mark is there and names one of this executable's manifests.
 //
 static bool IsInstalled( const fs::path& Mark )
 {
@@ -155,18 +180,21 @@ static bool IsInstalled( const fs::path& Mark )
 		return false;
 	while( !First.empty() && (First.back()=='\r' || First.back()==' ') )
 		First.pop_back();
-	return First==GInstallManifestName;
+	for( const FManifest& Manifest : Manifests() )
+		if( First==Manifest.Name )
+			return true;
+	return false;
 }
 
 //
-// The mark: the manifest's name, then the files the install wrote, where
+// The mark: the name of the disc's manifest, then the files the install wrote, where
 // it wrote them, and their hashes, which a player can check again with
 // "sha1sum -c" from the game's folder.
 //
-static bool WriteMark( const fs::path& Mark, const std::vector<std::string>& Lines )
+static bool WriteMark( const fs::path& Mark, const std::string& Name, const std::vector<std::string>& Lines )
 {
 	std::ofstream File( Mark, std::ios::binary | std::ios::trunc );
-	File << GInstallManifestName << "\n";
+	File << Name << "\n";
 	for( const std::string& Line : Lines )
 		File << Line << "\n";
 	return (bool)File;
@@ -178,12 +206,12 @@ static bool WriteMark( const fs::path& Mark, const std::vector<std::string>& Lin
 
 //
 // A file to install: where it is on the disc, where it goes, and the hash
-// it must have.
+// each manifest gives it.
 //
 struct FInstallItem
 {
-	std::string Path;		// As the manifest spells it.
-	std::string Sha1;
+	std::string Path;		// As the first manifest that lists it spells it.
+	std::vector<std::string> Sha1;	// By manifest; empty where one doesn't list it.
 	uint64_t Size;
 	const FCabinet::FFile* CabinetFile;	// NULL for a plain file of the source.
 	bool Optional;
@@ -196,6 +224,9 @@ struct FInstall
 {
 	FInstallSource* Source;
 	fs::path Root;
+	std::vector<FManifest> Known = Manifests();
+	std::vector<bool> Possible;	// By manifest: whether the disc may still be that pressing.
+	std::string Pressing;		// The manifest the files installed are from, once done.
 
 	std::atomic<uint64_t> Done{ 0 }, Total{ 0 };
 	std::atomic<bool> Finished{ false }, Cancel{ false };
@@ -263,13 +294,35 @@ struct FInstall
 				Error = "Can't read " + Item.Path + " from " + Source->Describe() + ": the disc or its image is damaged.";
 			return false;
 		}
+		// The pressings it may still be from that have this file.
 		std::string Digest = Hash.HexDigest();
-		if( Digest!=Item.Sha1 )
+		std::vector<bool> Still( Known.size() );
+		bool Any = false;
+		for( size_t i=0; i<Known.size(); i++ )
+			Any |= Still[i] = Possible[i] && Item.Sha1[i]==Digest;
+		if( !Any )
 		{
 			fs::remove( Part, Code );
-			Error = Item.Path + " on " + Source->Describe() + " is not the file of retail disc " + GInstallManifestName
-				+ " (its SHA-1 is " + Digest + ", not " + Item.Sha1 + "). The image may be damaged, or of another version of the disc, which isn't supported yet.";
+			std::string Names, Expected;
+			for( size_t i=0; i<Known.size(); i++ )
+				if( Possible[i] && Item.Sha1[i].size() )
+				{
+					Names += (Names.size() ? " or " : "") + std::string(Known[i].Name);
+					if( Expected.find( Item.Sha1[i] )==std::string::npos )
+						Expected += (Expected.size() ? " or " : "") + Item.Sha1[i];
+				}
+			Error = Item.Path + " on " + Source->Describe() + " is not the file of retail disc " + Names
+				+ " (its SHA-1 is " + Digest + ", not " + Expected + "). The image may be damaged, or of another version of the disc, which isn't supported yet.";
 			return false;
+		}
+		if( Still!=Possible )
+		{
+			std::string Names;
+			for( size_t i=0; i<Known.size(); i++ )
+				if( Still[i] )
+					Names += (Names.size() ? " or " : "") + std::string(Known[i].Name);
+			Log( Item.Path + " is the file of " + Names );
+			Possible = Still;
 		}
 		fs::rename( Part, Place, Code );
 		if( Code )
@@ -285,17 +338,22 @@ struct FInstall
 
 	bool Install()
 	{
-		// The manifest, by its paths regardless of case.
-		std::map<std::string, std::pair<std::string,std::string>> Manifest;
-		for( const char* const* Line=GInstallManifest; *Line; Line++ )
-		{
-			std::string Text( *Line );
-			size_t Space = Text.find( "  " );
-			if( Space==std::string::npos )
-				continue;
-			std::string Path = Text.substr( Space+2 );
-			Manifest[Lower(Path)] = std::make_pair( Path, Text.substr( 0, Space ) );
-		}
+		// Every manifest's paths regardless of case, with each one's hash.
+		const size_t Count = Known.size();
+		std::map<std::string, std::pair<std::string,std::vector<std::string>>> Manifest;
+		for( size_t i=0; i<Count; i++ )
+			for( const char* const* Line=Known[i].Lines; *Line; Line++ )
+			{
+				std::string Text( *Line );
+				size_t Space = Text.find( "  " );
+				if( Space==std::string::npos )
+					continue;
+				std::string Path = Text.substr( Space+2 );
+				auto& Entry = Manifest[Lower(Path)];
+				if( Entry.first.empty() )
+					Entry = std::make_pair( Path, std::vector<std::string>( Count ) );
+				Entry.second[i] = Text.substr( 0, Space );
+			}
 
 		// The plain files, then the cabinets' for the rest.
 		std::vector<FInstallItem> Items;
@@ -357,36 +415,52 @@ struct FInstall
 			}
 		}
 
-		// What isn't there. The game does without an optional file; the
-		// rest are all named in the log, with what the cabinets hold, so
-		// that a report says how this disc differs.
-		std::vector<std::string> Missing;
-		bool AnyMissing = false;
+		// What isn't there. The game does without an optional file. The
+		// disc may be any pressing that has the rest of its files; if
+		// there is none, the one it comes closest to names what's missing,
+		// in the log with what the cabinets hold, so that a report says
+		// how this disc differs.
 		for( const auto& Entry : Manifest )
-			if( !Found[Entry.first] )
-			{
-				AnyMissing = true;
-				if( IsOptional( Entry.first ) )
-					Log( Source->Describe() + " has no " + Entry.second.first + "; the game will start without it" );
-				else
-					Missing.push_back( Entry.second.first );
-			}
-		if( AnyMissing )
+			if( !Found[Entry.first] && IsOptional( Entry.first ) )
+				Log( Source->Describe() + " has no " + Entry.second.first + "; the game will start without it" );
+		std::vector<std::vector<std::string>> Missing( Count );
+		size_t Closest = 0;
+		Possible.assign( Count, false );
+		for( size_t i=0; i<Count; i++ )
+		{
+			for( const auto& Entry : Manifest )
+				if( Entry.second.second[i].size() && !Found[Entry.first] && !IsOptional( Entry.first ) )
+					Missing[i].push_back( Entry.second.first );
+			Possible[i] = Missing[i].empty();
+			if( Missing[i].size()<Missing[Closest].size() )
+				Closest = i;
+		}
+		if( Missing[Closest].size() )
+		{
 			for( const FCabinet::FFile& File : Cabinet.Files() )
 				Log( "  In the cabinets: " + File.Path + " (" + std::to_string(File.Size) + " bytes)" );
-		if( Missing.size() )
-		{
-			for( const std::string& Path : Missing )
+			for( const std::string& Path : Missing[Closest] )
 				Log( "Missing: " + Path );
 			Error = Source->Describe() + " has no ";
 			const size_t Shown = 5;
-			for( size_t i=0; i<Missing.size() && i<Shown; i++ )
-				Error += (i ? ", " : "") + Missing[i];
-			if( Missing.size()>Shown )
-				Error += " or " + std::to_string(Missing.size()-Shown) + " other files (System/Install.log lists them all)";
-			Error += ". Is it the game's disc, version " + std::string(GInstallManifestName) + "?";
+			for( size_t i=0; i<Missing[Closest].size() && i<Shown; i++ )
+				Error += (i ? ", " : "") + Missing[Closest][i];
+			if( Missing[Closest].size()>Shown )
+				Error += " or " + std::to_string(Missing[Closest].size()-Shown) + " other files (System/Install.log lists them all)";
+			Error += ". Is it the game's disc, version " + std::string(Known[Closest].Name) + "?";
 			return false;
 		}
+
+		// Only the files of a pressing it may be, and the optional ones
+		// last, so that the files the game needs decide the pressing.
+		Items.erase( std::remove_if( Items.begin(), Items.end(), [&]( const FInstallItem& Item )
+		{
+			for( size_t i=0; i<Count; i++ )
+				if( Possible[i] && Item.Sha1[i].size() )
+					return false;
+			return true;
+		}), Items.end() );
+		std::stable_partition( Items.begin(), Items.end(), []( const FInstallItem& Item ) { return !Item.Optional; } );
 		uint64_t Bytes = 0;
 		for( const FInstallItem& Item : Items )
 			Bytes += Item.Size;
@@ -434,7 +508,10 @@ struct FInstall
 			if( !Ok )
 				return false;
 		}
-		Log( "Installed and checked " + std::to_string(Written.size()) + " files" );
+		for( size_t i=0; i<Count && Pressing.empty(); i++ )
+			if( Possible[i] )
+				Pressing = Known[i].Name;
+		Log( "Installed and checked " + std::to_string(Written.size()) + " files of retail disc " + Pressing );
 		return true;
 	}
 };
@@ -590,7 +667,7 @@ bool appInstallData( int argc, char** argv )
 	Install.Source = Source.get();
 	Install.Root   = Root;
 	RunWithWindow( Install );
-	bool Result = Install.Succeeded && WriteMark( Mark, Install.Written );
+	bool Result = Install.Succeeded && WriteMark( Mark, Install.Pressing, Install.Written );
 	if( !Result )
 		Tell( SDL_MESSAGEBOX_ERROR, "The game's data could not be installed.\n\n" + (Install.Error.empty() ? "Can't write " + Utf8FromPath( Mark ) + "." : Install.Error) );
 	if( LogFile )
