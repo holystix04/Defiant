@@ -51,7 +51,7 @@
 // were made as if they weren't there, and lamps that stay put stand in
 // masked fittings that would throw bars of shadow all round them.
 //
-// A ray that can't change the pixel isn't traced (PLAN.md M91):
+// A ray that can't change the pixel isn't traced (PLAN.md M92):
 //   - nothing is traced where the light map, or the mesh, is black, since
 //     nothing comes off nothing and nothing darkens it; with soft shadows
 //     or ambient occlusion, whose pixels share their rays across each 2x2

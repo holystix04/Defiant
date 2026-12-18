@@ -135,7 +135,7 @@ struct FVulkanTraceSurface
 	DWORD	FrameLights;	// How many lights the frame has.
 	DWORD	Frame[2];		// The frame's tables (FVulkanTraceFrame), by their address.
 	DWORD	Masked;			// It is masked: its rays start towards the light.
-	DWORD	Traced;			// How many of its lights a ray could take from it: with none, the shader traces nothing (PLAN.md M91).
+	DWORD	Traced;			// How many of its lights a ray could take from it: with none, the shader traces nothing (PLAN.md M92).
 	// Then NumLights lights, each its index in the frame's, with TRACE_BAKED
 	// if its light map has the Bsp's shadows in it, and TRACE_CLEAR as well
 	// if no mover or mesh can stand in its way (FTraceSurface::Clear).

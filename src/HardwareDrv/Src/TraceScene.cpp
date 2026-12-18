@@ -27,7 +27,7 @@
 	pixel by pixel where something stands in front of them, and how far the
 	color falls short of what all of them add up to.
 
-	Most rays would find nothing, and those aren't traced (PLAN.md M91). A
+	Most rays would find nothing, and those aren't traced (PLAN.md M92). A
 	light whose light map has the Bsp's shadows in it loses light only to a
 	mover or a mesh. Once a frame's meshes are known, each light map drawn
 	in it is told which of its lights none of them can stand in the way of,
@@ -458,7 +458,7 @@ static UBOOL CanShadow( const FBox& Blocker, const FVector& Light, FLOAT Reach, 
 // The frame's meshes are known: each light map drawn with shadows in it is
 // told which of its lights with the Bsp's shadows in them (Baked) no mover
 // or mesh can stand in the way of, anywhere on the surface, so that the
-// device traces no ray to them (PLAN.md M91). Whatever is left out here is
+// device traces no ray to them (PLAN.md M92). Whatever is left out here is
 // only traced for nothing.
 //
 // A ray isn't quite the straight line between its pixel and its light: it
