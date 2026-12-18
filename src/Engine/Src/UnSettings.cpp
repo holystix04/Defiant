@@ -47,7 +47,7 @@ struct FSetting
 	const TCHAR*			Label;
 	BYTE					Owner, Apply, Needs;
 	const TCHAR*			Property;
-	const FSettingChoice*	Choices;
+	const FSettingChoice*	Choices;	// NULL for the displays the client has (Monitor).
 	INT						NumChoices;
 	const TCHAR*			Help;		// Up to two lines, split by \n.
 };
@@ -117,6 +117,8 @@ static const FSettingChoice Bounces[] =
 
 static const FSetting DisplaySettings[] =
 {
+	{ TEXT("Monitor"), OWNER_Client, APPLY_Now, NEEDS_Nothing, TEXT("Monitor"), NULL, 0,
+		TEXT("The display the game and its intro movie open on. Main is the\ndesktop's main display.") },
 	{ TEXT("Wide view (Hor+)"), OWNER_Client, APPLY_Now, NEEDS_Nothing, TEXT("HorPlusFOV"), CHOICES(OnOff),
 		TEXT("On a wide frame, keep the height of view a 4:3 frame has and see\nmore at the sides. Off crops the view instead, as the original did.") },
 	{ TEXT("Menus at 4:3"), OWNER_Client, APPLY_Now, NEEDS_Nothing, TEXT("MenusAt4By3"), CHOICES(OnOff),
@@ -191,6 +193,36 @@ static const TCHAR* PlainProvider  = TEXT("Defiant_Positional_Audio");
 /*-----------------------------------------------------------------------------
 	Reading and writing a setting.
 -----------------------------------------------------------------------------*/
+
+//
+// A line's choices, as the ini has them and as the overlay shows them: its
+// own, or for Monitor, the main display and each display the client has
+// now, which it names (UWindowsClient::Exec).
+//
+static void GetChoices( UViewport* Viewport, const FSetting& S, TArray<FString>& Values, TArray<FString>& Captions )
+{
+	if( S.Choices )
+	{
+		for( INT i=0; i<S.NumChoices; i++ )
+		{
+			new(Values)FString( S.Choices[i].Value );
+			new(Captions)FString( S.Choices[i].Caption );
+		}
+		return;
+	}
+	UClient* Client = Viewport->GetOuterUClient();
+	new(Values)FString( TEXT("0") );
+	new(Captions)FString( TEXT("Main display") );
+	FStringOutputDevice Count;
+	Client->Exec( TEXT("GetMonitorCount"), Count );
+	for( INT i=1; i<=appAtoi(*Count); i++ )
+	{
+		FStringOutputDevice Name;
+		Client->Exec( *FString::Printf( TEXT("GetMonitorName %i"), i ), Name );
+		new(Values)FString( FString::Printf( TEXT("%i"), i ) );
+		new(Captions)FString( FString::Printf( TEXT("%i: %s"), i, *Name ) );
+	}
+}
 
 static UBOOL IsNumber( const TCHAR* S )
 {
@@ -532,9 +564,13 @@ void FSettingsOverlay::Change( INT Delta )
 
 	// From a value that isn't one of the choices (a number of the
 	// player's own), to the nearest one that way.
-	INT N = S.NumChoices, Next = INDEX_NONE;
+	TArray<FString> Values, Captions;
+	GetChoices( Viewport, S, Values, Captions );
+	INT N = Values.Num(), Next = INDEX_NONE;
+	if( !N )
+		return;
 	for( INT i=0; i<N && Next==INDEX_NONE; i++ )
-		if( SameValue( S.Choices[i].Value, *Value ) )
+		if( SameValue( *Values(i), *Value ) )
 			Next = (i + Delta + N) % N;
 	if( Next==INDEX_NONE )
 	{
@@ -545,18 +581,18 @@ void FSettingsOverlay::Change( INT Delta )
 			if( Delta>0 )
 			{
 				for( INT i=0; i<N; i++ )
-					if( appAtof(S.Choices[i].Value)>Now )
+					if( appAtof(*Values(i))>Now )
 						{ Next = i; break; }
 			}
 			else
 			{
 				for( INT i=N-1; i>=0; i-- )
-					if( appAtof(S.Choices[i].Value)<Now )
+					if( appAtof(*Values(i))<Now )
 						{ Next = i; break; }
 			}
 		}
 	}
-	WriteSetting( Viewport, S, S.Choices[Next].Value, RestartDevice, RestartGame );
+	WriteSetting( Viewport, S, *Values(Next), RestartDevice, RestartGame );
 	unguard;
 }
 
@@ -838,10 +874,14 @@ void FSettingsOverlay::Draw( UCanvas* Canvas )
 			Why = Reason;
 
 		// The value's caption, or the number itself if it is the player's own.
+		TArray<FString> Values, Captions;
+		GetChoices( Viewport, S, Values, Captions );
 		FString Caption = Value;
-		for( INT j=0; j<S.NumChoices; j++ )
-			if( SameValue( S.Choices[j].Value, *Value ) )
-				Caption = S.Choices[j].Caption;
+		for( INT j=0; j<Values.Num(); j++ )
+			if( SameValue( *Values(j), *Value ) )
+				Caption = Captions(j);
+		if( Has && !S.Choices && Caption==Value )
+			Caption = FString::Printf( TEXT("%s: not there, so the main display"), *Value );
 		if( !Has )
 			Caption = TEXT("-");
 		else if( Caption==Value && IsNumber(*Value) )

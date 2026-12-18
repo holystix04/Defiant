@@ -7,6 +7,7 @@
 =============================================================================*/
 
 #include "SDLDrv.h"
+#include "Monitors.h"
 #include "Platform.h"
 
 /*-----------------------------------------------------------------------------
@@ -46,6 +47,7 @@ void UWindowsClient::StaticConstructor()
 	new(GetClass(),TEXT("ScaleRUV"),          RF_Public)UFloatProperty( CPP_PROPERTY(ScaleRUV),           TEXT("Joystick"), CPF_Config );
 	new(GetClass(),TEXT("UseGamepad"),        RF_Public)UBoolProperty ( CPP_PROPERTY(UseGamepad),         TEXT("Joystick"), CPF_Config );
 	new(GetClass(),TEXT("RawMouse"),          RF_Public)UBoolProperty ( CPP_PROPERTY(RawMouse),           TEXT("Display"),  CPF_Config );
+	new(GetClass(),TEXT("Monitor"),           RF_Public)UIntProperty  ( CPP_PROPERTY(Monitor),            TEXT("Display"),  CPF_Config );
 
 	// The retail ini has no joystick (UseJoystick=False), but a gamepad
 	// plugged in works; the mouse is the mouse's own, as SDL's relative mode
@@ -73,7 +75,8 @@ void UWindowsClient::Init( UEngine* InEngine )
 	INT Version = SDL_GetVersion();
 	debugf( NAME_Init, TEXT("SDL %i.%i.%i, video driver %s"), SDL_VERSIONNUM_MAJOR(Version), SDL_VERSIONNUM_MINOR(Version), SDL_VERSIONNUM_MICRO(Version), SDL_GetCurrentVideoDriver() );
 
-	// The displays, as the desktop has them.
+	// The displays, as the desktop has them, numbered as Monitor numbers
+	// them.
 	INT NumDisplays = 0;
 	SDL_DisplayID* Displays = SDL_GetDisplays( &NumDisplays );
 	SDL_DisplayID Primary = SDL_GetPrimaryDisplay();
@@ -83,8 +86,12 @@ void UWindowsClient::Init( UEngine* InEngine )
 		appFromUtf8( SDL_GetDisplayName(Displays[i]) ? SDL_GetDisplayName(Displays[i]) : "", DisplayName, ARRAY_COUNT(DisplayName) );
 		const SDL_DisplayMode* Mode = SDL_GetDesktopDisplayMode( Displays[i] );
 		if( Mode )
-			debugf( NAME_Init, TEXT("Display %i: %s, %ix%i at %.2f Hz, scale %.2f%s"), i, DisplayName, Mode->w, Mode->h, Mode->refresh_rate,
-				SDL_GetDisplayContentScale(Displays[i]), Displays[i]==Primary ? TEXT(", primary") : TEXT("") );
+		{
+			SDL_Rect Bounds = { 0, 0, 0, 0 };
+			SDL_GetDisplayBounds( Displays[i], &Bounds );
+			debugf( NAME_Init, TEXT("Display %i: %s, %ix%i at %.2f Hz, scale %.2f, at %i,%i%s"), i+1, DisplayName, Mode->w, Mode->h, Mode->refresh_rate,
+				SDL_GetDisplayContentScale(Displays[i]), Bounds.x, Bounds.y, Displays[i]==Primary ? TEXT(", primary") : TEXT("") );
+		}
 	}
 	SDL_free( Displays );
 
@@ -98,10 +105,10 @@ void UWindowsClient::Init( UEngine* InEngine )
 
 	// The settings that decide how the game looks and plays, for reports
 	// of either.
-	debugf( NAME_Init, TEXT("Client: %s, windowed %ix%i, full screen %ix%i, brightness %.1f, HorPlusFOV=%i MenusAt4By3=%i MaxFrameRate=%.0f OptionsScale=%i UseGamepad=%i UseJoystick=%i RawMouse=%i Metrics=%s"),
+	debugf( NAME_Init, TEXT("Client: %s, windowed %ix%i, full screen %ix%i, brightness %.1f, Monitor=%i HorPlusFOV=%i MenusAt4By3=%i MaxFrameRate=%.0f OptionsScale=%i UseGamepad=%i UseJoystick=%i RawMouse=%i Metrics=%s"),
 		StartupFullscreen ? TEXT("full screen") : TEXT("windowed"),
 		WindowedViewportX, WindowedViewportY, FullscreenViewportX, FullscreenViewportY, Brightness,
-		HorPlusFOV, MenusAt4By3, MaxFrameRate, OptionsScale, UseGamepad, UseJoystick, RawMouse,
+		Monitor, HorPlusFOV, MenusAt4By3, MaxFrameRate, OptionsScale, UseGamepad, UseJoystick, RawMouse,
 		Metrics==METRICS_High ? TEXT("High") : Metrics==METRICS_Normal ? TEXT("Normal") : TEXT("Off") );
 	debugf( NAME_Init, TEXT("Client initialized") );
 	unguard;
@@ -209,14 +216,24 @@ void UWindowsClient::ShutdownAfterError()
 -----------------------------------------------------------------------------*/
 
 //
-// Takes over changed settings: the mouse's motion, and the first joystick,
-// if one is wanted. Joysticks plugged in later are opened then (Tick).
+// Takes over changed settings: the mouse's motion, the display, and the
+// first joystick, if one is wanted. Joysticks plugged in later are opened
+// then (Tick).
 //
 void UWindowsClient::PostEditChange()
 {
 	guard(UWindowsClient::PostEditChange);
 	Super::PostEditChange();
 	SDL_SetHint( SDL_HINT_MOUSE_RELATIVE_SYSTEM_SCALE, RawMouse ? "0" : "1" );
+
+	// A new Monitor moves the windows there. (At startup there are none
+	// yet: each goes there as it opens.)
+	if( Monitor!=PlacedMonitor )
+	{
+		PlacedMonitor = Monitor;
+		for( INT i=0; i<Viewports.Num(); i++ )
+			((UWindowsViewport*)Viewports(i))->MoveToMonitor();
+	}
 	CloseJoystick();
 	if( (UseJoystick || UseGamepad) && !ParseParam(appCmdLine(),TEXT("NoJoy")) && !GIsEditor )
 	{
@@ -248,6 +265,29 @@ void UWindowsClient::PostEditChange()
 UBOOL UWindowsClient::Exec( const TCHAR* Cmd, FOutputDevice& Ar )
 {
 	guard(UWindowsClient::Exec);
+	if( ParseCommand(&Cmd,TEXT("GetMonitorCount")) )
+	{
+		// How many displays Monitor can name, for the settings overlay.
+		INT Count = 0;
+		SDL_free( SDL_GetDisplays( &Count ) );
+		Ar.Logf( TEXT("%i"), Count );
+		return 1;
+	}
+	else if( ParseCommand(&Cmd,TEXT("GetMonitorName")) )
+	{
+		// What Monitor N is: its name, size and place on the desktop.
+		SDL_DisplayID Display = DisplayOfMonitor( appAtoi(Cmd) );
+		TCHAR Name[256];
+		appFromUtf8( SDL_GetDisplayName(Display) ? SDL_GetDisplayName(Display) : "", Name, ARRAY_COUNT(Name) );
+		if( appStrlen(Name)>40 )
+			appStrcpy( Name + 37, TEXT("...") );
+		SDL_Rect Bounds = { 0, 0, 0, 0 };
+		SDL_GetDisplayBounds( Display, &Bounds );
+		const SDL_DisplayMode* Mode = SDL_GetDesktopDisplayMode( Display );
+		FLOAT Density = Mode && Mode->pixel_density>0.f ? Mode->pixel_density : 1.f;
+		Ar.Logf( TEXT("%s, %ix%i at %i,%i"), Name, Mode ? appRound(Mode->w*Density) : Bounds.w, Mode ? appRound(Mode->h*Density) : Bounds.h, Bounds.x, Bounds.y );
+		return 1;
+	}
 	return UClient::Exec( Cmd, Ar );
 	unguard;
 }

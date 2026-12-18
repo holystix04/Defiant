@@ -59,11 +59,13 @@ class DLL_EXPORT UWindowsClient : public UClient
 	BITFIELD		RawMouse;			// The mouse's own motion, without the desktop's acceleration.
 	FLOAT			ScaleXYZ;
 	FLOAT			ScaleRUV;
+	INT				Monitor;			// The display the game opens on: 0 the primary, else 1 on in SDL's order.
 
 	// Variables.
 	SDL_Joystick*	Joystick;
 	SDL_Gamepad*	Gamepad;			// The joystick as a gamepad, when SDL knows its layout.
 	UBOOL			JoysticksStarted;	// SDL's gamepad subsystem is running.
+	INT				PlacedMonitor;		// The Monitor the windows were last put on.
 
 	// Constructors.
 	UWindowsClient();
@@ -107,6 +109,7 @@ class DLL_EXPORT UWindowsViewport : public UViewport
 	INT				HoldCount;			// Nonzero while the viewport changes; nothing draws then.
 	DWORD			BlitFlags;
 	UBOOL			Minimized;			// Left full screen when it lost the focus, to go back when restored.
+	UBOOL			PlaceOnMonitor;		// Going full screen puts it on the client's Monitor, not where it is.
 
 	// The mouse.
 	UBOOL			Captured;			// Relative mode: the cursor is hidden and held.
@@ -155,6 +158,7 @@ class DLL_EXPORT UWindowsViewport : public UViewport
 	DWORD ButtonFlags();
 	FLOAT PixelDensity();
 	void DesktopSize( INT& X, INT& Y );
+	void MoveToMonitor();
 };
 
 #endif

@@ -26,7 +26,8 @@ FOutputDevice* appConsoleLog();
 // Plays a movie, an AVI file of Cinepak video and PCM sound, to its end or
 // until a key or a mouse button is pressed: the intro, before the engine
 // starts. It has a window of its own, the whole screen if the game starts
-// in one. Returns 0 if it could not be played. (Movie.cpp.)
+// in one, on the display the client's Monitor setting names. Returns 0 if
+// it could not be played. (Movie.cpp.)
 //
 UBOOL appPlayMovie( const TCHAR* Filename );
 
