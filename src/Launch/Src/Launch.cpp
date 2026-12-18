@@ -202,6 +202,7 @@ static UEngine* InitEngine()
 		static const TCHAR* Settings[][3] =
 		{
 			{ TEXT("WinDrv.WindowsClient"),			TEXT("OptionsScale"),	TEXT("0") },
+			{ TEXT("WinDrv.WindowsClient"),			TEXT("Monitor"),		TEXT("0") },
 			{ TEXT("WinDrv.WindowsClient"),			TEXT("Metrics"),		TEXT("Off") },
 			{ TEXT("VulkanDrv.VulkanRenderDevice"),	TEXT("UseVSync"),		TEXT("False") },
 			{ TEXT("VulkanDrv.VulkanRenderDevice"),	TEXT("MultiSamples"),	TEXT("1") },
