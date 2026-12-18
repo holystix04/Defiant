@@ -63,79 +63,137 @@ UBOOL UVulkanRenderDevice::StartDevice()
 	Drawing.
 -----------------------------------------------------------------------------*/
 
+//
+// The frame's draws are kept as they come, and go into its commands at its
+// end (IssueDraws).
+//
 void UVulkanRenderDevice::ClearDepth()
 {
 	guard(UVulkanRenderDevice::ClearDepth);
-	VkClearAttachment Clear = {};
-	Clear.aspectMask					= VK_IMAGE_ASPECT_DEPTH_BIT;
-	Clear.clearValue.depthStencil.depth	= 1.f;
-	VkClearRect Rect = { { { 0, 0 }, { (DWORD)FrameX, (DWORD)FrameY } }, 0, 1 };
-	vkCmdClearAttachments( DrawCommands, 1, &Clear, 1, &Rect );
+	FVulkanDraw& D = Draws( Draws.Add() );
+	appMemzero( &D, sizeof(D) );
+	D.ClearDepth = 1;
 	unguard;
 }
 
 //
-// Binds what changed: the pipeline, the depth states, the textures and the
-// constants, and for shadows, what they are traced against.
+// What the draws that follow are drawn with.
 //
 void UVulkanRenderDevice::ApplyState( const FHardwareDrawState& S )
 {
 	guard(UVulkanRenderDevice::ApplyState);
-	if( !BatchStateValid || S.PipelineKey!=BatchState.PipelineKey )
-	{
-		VkPipeline Pipeline = GetScenePipeline( S.PipelineKey );
-		if( Pipeline!=BoundPipeline )
-			vkCmdBindPipeline( DrawCommands, VK_PIPELINE_BIND_POINT_GRAPHICS, Pipeline );
-		BoundPipeline = Pipeline;
-	}
-	if( !BatchStateValid || S.ZWrite!=BatchState.ZWrite )
-		vkCmdSetDepthWriteEnable( DrawCommands, S.ZWrite );
-	if( !BatchStateValid || S.ZFunc!=BatchState.ZFunc )
-		vkCmdSetDepthCompareOp( DrawCommands, (VkCompareOp)S.ZFunc );
-	if( !BatchStateValid || S.ZBias!=BatchState.ZBias )
-	{
-		// As the reference device took Direct3D 7's ZBIAS: as both the
-		// constant and the slope of a polygon offset.
-		vkCmdSetDepthBiasEnable( DrawCommands, S.ZBias!=0 );
-		vkCmdSetDepthBias( DrawCommands, -(FLOAT)S.ZBias, 0.f, -(FLOAT)S.ZBias );
-	}
-	if
-	(	!BatchStateValid
-	||	S.Textures[0]!=BatchState.Textures[0] || S.Samplers[0]!=BatchState.Samplers[0]
-	||	S.Textures[1]!=BatchState.Textures[1] || S.Samplers[1]!=BatchState.Samplers[1] )
-	{
-		VkDescriptorSet Sets[2];
-		for( INT i=0; i<2; i++ )
-			Sets[i] = GetTextureSet( (FVulkanTexture*)S.Textures[i], S.Samplers[i] );
-		vkCmdBindDescriptorSets( DrawCommands, VK_PIPELINE_BIND_POINT_GRAPHICS, SceneLayout, 0, 2, Sets, 0, NULL );
-	}
-	if( (S.PipelineKey & PIPELINE_Traced) && !TraceSetBound )
-	{
-		// The top level the shadows are traced against, once a frame.
-		vkCmdBindDescriptorSets( DrawCommands, VK_PIPELINE_BIND_POINT_GRAPHICS, SceneLayout, 2, 1, &TraceSet, 0, NULL );
-		TraceSetBound = 1;
-	}
-	if( !BatchStateValid || appMemcmp(&S.Constants, &BatchState.Constants, sizeof(S.Constants))!=0 )
-		vkCmdPushConstants( DrawCommands, SceneLayout, VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(S.Constants), &S.Constants );
+	appMemzero( &DrawState, sizeof(DrawState) );
+	DrawState.PipelineKey	= S.PipelineKey;
+	DrawState.ZWrite		= S.ZWrite;
+	DrawState.ZFunc			= S.ZFunc;
+	DrawState.ZBias			= S.ZBias;
+	for( INT i=0; i<2; i++ )
+		DrawState.Sets[i] = GetTextureSet( (FVulkanTexture*)S.Textures[i], S.Samplers[i] );
+	DrawState.Constants		= S.Constants;
 	unguard;
 }
 
 //
-// Draws the batch, from the frame's memory.
+// The batch, in the frame's memory, is one more of the frame's draws.
 //
 void UVulkanRenderDevice::DrawBatch( UBOOL Lines )
 {
 	guard(UVulkanRenderDevice::DrawBatch);
-	VkBuffer VertexBuffer, IndexBuffer;
-	DWORD VertexOffset, IndexOffset;
-	BYTE* Verts = AllocateStream( NumBatchVerts * sizeof(FHardwareVertex), 16, VertexBuffer, VertexOffset );
+	FVulkanDraw& D = Draws( Draws.Add() );
+	D = DrawState;
+	BYTE* Verts = AllocateStream( NumBatchVerts * sizeof(FHardwareVertex), 16, D.VertexBuffer, D.VertexOffset );
 	appMemcpy( Verts, &BatchVerts(0), NumBatchVerts * sizeof(FHardwareVertex) );
-	BYTE* Indices = AllocateStream( NumBatchIndices * sizeof(DWORD), 4, IndexBuffer, IndexOffset );
+	BYTE* Indices = AllocateStream( NumBatchIndices * sizeof(DWORD), 4, D.IndexBuffer, D.IndexOffset );
 	appMemcpy( Indices, &BatchIndices(0), NumBatchIndices * sizeof(DWORD) );
-	VkDeviceSize Offset = VertexOffset;
-	vkCmdBindVertexBuffers( DrawCommands, 0, 1, &VertexBuffer, &Offset );
-	vkCmdBindIndexBuffer( DrawCommands, IndexBuffer, IndexOffset, VK_INDEX_TYPE_UINT32 );
-	vkCmdDrawIndexed( DrawCommands, NumBatchIndices, 1, 0, 0, 0 );
+	D.NumIndices = NumBatchIndices;
+
+	// A light map with shadows: which of the frame's, by its record, most
+	// likely the last one asked for.
+	D.Surface = INDEX_NONE;
+	if( (D.PipelineKey & PIPELINE_Traced) && (D.Constants.Flags & SCENE_Shadows) )
+	{
+		QWORD Address = D.Constants.TraceData[0] | ((QWORD)D.Constants.TraceData[1] << 32);
+		for( INT i=TraceSurfaceAddresses.Num()-1; i>=0 && D.Surface==INDEX_NONE; i-- )
+			if( TraceSurfaceAddresses(i)==Address )
+				D.Surface = i;
+	}
+	unguard;
+}
+
+//
+// The frame's draws go into its commands, each binding what changed since
+// the one before: the pipeline, the depth states, the textures and the
+// constants, and for shadows, what they are traced against.
+//
+// A light map with shadows none of whose lights a ray could take light
+// from this frame (PLAN.md M92), which is known only now that the frame's
+// meshes are, is drawn as one without: the shader that traces gives it the
+// light map as it is, and takes far longer to (M94). Not with ambient
+// occlusion, which traces wherever there is light, nor under RTDEBUG's
+// views.
+//
+void UVulkanRenderDevice::IssueDraws()
+{
+	guard(UVulkanRenderDevice::IssueDraws);
+	UBOOL Untraced = !TraceAllTraced && !TraceDebug && !(TraceFlags & TRACEDEBUG_EveryRay);
+	const FVulkanDraw* Last = NULL;
+	FSceneConstants LastConstants;
+	for( INT i=0; i<Draws.Num(); i++ )
+	{
+		FVulkanDraw& D = Draws(i);
+		if( D.ClearDepth )
+		{
+			VkClearAttachment Clear = {};
+			Clear.aspectMask					= VK_IMAGE_ASPECT_DEPTH_BIT;
+			Clear.clearValue.depthStencil.depth	= 1.f;
+			VkClearRect Rect = { { { 0, 0 }, { (DWORD)FrameX, (DWORD)FrameY } }, 0, 1 };
+			vkCmdClearAttachments( DrawCommands, 1, &Clear, 1, &Rect );
+			continue;
+		}
+		if
+		(	Untraced
+		&&	D.Surface!=INDEX_NONE
+		&&	D.Surface<TraceSurfaceTraced.Num()
+		&&	TraceSurfaceTraced(D.Surface)==0
+		&&	!(D.Constants.Flags & SCENE_AO) )
+		{
+			D.PipelineKey			&= ~PIPELINE_Traced;
+			D.Constants.Flags		&= ~(SCENE_Shadows|SCENE_SoftShadows);
+			D.Constants.TraceData[0] = D.Constants.TraceData[1] = 0;
+		}
+		VkPipeline Pipeline = GetScenePipeline( D.PipelineKey );
+		if( Pipeline!=BoundPipeline )
+			vkCmdBindPipeline( DrawCommands, VK_PIPELINE_BIND_POINT_GRAPHICS, Pipeline );
+		BoundPipeline = Pipeline;
+		if( !Last || D.ZWrite!=Last->ZWrite )
+			vkCmdSetDepthWriteEnable( DrawCommands, D.ZWrite );
+		if( !Last || D.ZFunc!=Last->ZFunc )
+			vkCmdSetDepthCompareOp( DrawCommands, (VkCompareOp)D.ZFunc );
+		if( !Last || D.ZBias!=Last->ZBias )
+		{
+			// As the reference device took Direct3D 7's ZBIAS: as both the
+			// constant and the slope of a polygon offset.
+			vkCmdSetDepthBiasEnable( DrawCommands, D.ZBias!=0 );
+			vkCmdSetDepthBias( DrawCommands, -(FLOAT)D.ZBias, 0.f, -(FLOAT)D.ZBias );
+		}
+		if( !Last || D.Sets[0]!=Last->Sets[0] || D.Sets[1]!=Last->Sets[1] )
+			vkCmdBindDescriptorSets( DrawCommands, VK_PIPELINE_BIND_POINT_GRAPHICS, SceneLayout, 0, 2, D.Sets, 0, NULL );
+		if( (D.PipelineKey & PIPELINE_Traced) && !TraceSetBound )
+		{
+			// The top level the shadows are traced against, once a frame.
+			vkCmdBindDescriptorSets( DrawCommands, VK_PIPELINE_BIND_POINT_GRAPHICS, SceneLayout, 2, 1, &TraceSet, 0, NULL );
+			TraceSetBound = 1;
+		}
+		if( !Last || appMemcmp(&D.Constants, &LastConstants, sizeof(D.Constants))!=0 )
+			vkCmdPushConstants( DrawCommands, SceneLayout, VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(D.Constants), &D.Constants );
+		VkDeviceSize Offset = D.VertexOffset;
+		vkCmdBindVertexBuffers( DrawCommands, 0, 1, &D.VertexBuffer, &Offset );
+		vkCmdBindIndexBuffer( DrawCommands, D.IndexBuffer, D.IndexOffset, VK_INDEX_TYPE_UINT32 );
+		vkCmdDrawIndexed( DrawCommands, D.NumIndices, 1, 0, 0, 0 );
+		Last			= &D;
+		LastConstants	= D.Constants;
+	}
+	Draws.Empty( Draws.Num() );
 	unguard;
 }
 

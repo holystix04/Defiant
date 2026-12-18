@@ -380,9 +380,13 @@ enum ETraceDebug
 	TRACEDEBUG_Rays,	// How many rays each pixel of a light map or a mesh traces: black for none, and a step brighter for each.
 };
 
-// With the view, in what the shaders are told: RTMODE's EVERYRAY, which has
-// them trace the rays that can't change a pixel as well (PLAN.md M92, M93).
-#define TRACEDEBUG_EveryRay	0x100
+// With the view, in what the shaders are told, for measuring (RTMODE,
+// PLAN.md M93, M94): EVERYRAY has them trace the rays that can't change a
+// pixel as well (M92); NORAYS, no ray at all, each answering that nothing
+// was in its way; NOLIGHTS, no light looked at, so no ray either.
+#define TRACEDEBUG_EveryRay		0x100
+#define TRACEDEBUG_NoRays		0x200
+#define TRACEDEBUG_NoLights		0x400
 
 // The most lights a surface's shadows are traced from: the strongest of its
 // light map's. Each pixel traces the four strongest of these where it is.
@@ -602,9 +606,14 @@ public:
 	FTraceScene		Trace;
 	BYTE			TraceDebug;			// ETraceDebug, from the RTDEBUG command.
 	UBOOL			TraceMuted;			// RTMODE OFF: nothing is traced, though the device could.
-	UBOOL			TraceEveryRay;		// RTMODE's EVERYRAY: the rays that can't change a pixel are traced as well.
+	DWORD			TraceFlags;			// RTMODE's EVERYRAY, NORAYS and NOLIGHTS, as TRACEDEBUG_ bits.
+	UBOOL			TraceRebuild;		// RTOPT REBUILD: every acceleration structure of a frame is built or refitted, changed or not, as before M94.
+	UBOOL			TraceAllTraced;		// RTOPT ALLTRACED: a light map with nothing to trace is drawn with the shader that traces all the same, as before M94.
+	UBOOL			TraceOneFrame;		// RTOPT ONEFRAME: a frame isn't recorded until the device has drawn the last one, as before M94.
 	FLOAT			TraceBounce;		// RayTracedBounce as the settings have it, which RTMODE FULL puts back.
 	FLOAT			FrameGpuMs;			// How long the last finished frame's commands took the GPU, in milliseconds; less than 0 if the device can't say.
+	FLOAT			FrameBuildMs;		// How much of that went before its drawing: its uploads, and the acceleration structures' builds.
+	FLOAT			FrameWaitMs;		// How long the CPU waited for that frame to finish before it could start the next.
 	QWORD			ShadowData;			// What the device gave for the shadows of the light map or mesh being drawn, or 0.
 	DWORD			ShadowKind;			// SCENE_Shadows or SCENE_MeshShadows, which ShadowData is for.
 	UBOOL			OverbrightDraw;		// The vertices being drawn have light past full in Over (PLAN.md M82).
@@ -662,7 +671,7 @@ public:
 	FHardwareVertex* AddLineStrip( INT NumPts );
 	void CommitState( UBOOL Lines );
 	void FlushBatch();
-	void RetireTextures();
+	void RetireTextures( INT Count=MAXINT );
 	void ReleaseTextures();
 	static DWORD PipelineKey( const FHardwareStates& S, UBOOL Lines );
 	void NotePipeline( DWORD Key );

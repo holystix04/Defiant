@@ -440,7 +440,9 @@ UBOOL UViewport::Lock( FPlane FlashScale, FPlane FlashFog, FPlane ScreenClear, D
 	guard(UViewport::Lock);
 	check(RenDev);
 
-	CurrentTime = appSeconds();
+	// The benchmark's pictures are of one moment (PLAN.md M93).
+	if( !GBenchmark.HoldsClock )
+		CurrentTime = appSeconds();
 	HitTesting = HitData!=NULL;
 	RenderFlags = RenderLockFlags;
 	ExtraPolyFlags = ((Actor->RendMap==REN_PolyCuts) || (Actor->RendMap==REN_Zones)) ? PF_NoMerge : 0;
@@ -577,10 +579,21 @@ UBOOL UViewport::DumpScreenPng( const TCHAR* Filename )
 	FMemMark Mark(GMem);
 	FColor* Buf = new(GMem,SizeY*SizeX)FColor;
 	RenDev->ReadPixels( Buf, 32 );
-	BYTE* Rgb = new(GMem,SizeY*SizeX*3)BYTE;
-	for( INT i=0; i<SizeY*SizeX; i++ )
+	UBOOL Result = WritePng( Filename, Buf, SizeX, SizeY );
+	Mark.Pop();
+	return Result;
+}
+
+//
+// Writes pixels as ReadPixels gives them to a PNG file.
+//
+UBOOL UViewport::WritePng( const TCHAR* Filename, const FColor* Pixels, INT USize, INT VSize )
+{
+	FMemMark Mark(GMem);
+	BYTE* Rgb = new(GMem,VSize*USize*3)BYTE;
+	for( INT i=0; i<VSize*USize; i++ )
 	{
-		const BYTE* Src = (const BYTE*)&Buf[i];
+		const BYTE* Src = (const BYTE*)&Pixels[i];
 		Rgb[i*3+0] = Src[2];
 		Rgb[i*3+1] = Src[1];
 		Rgb[i*3+2] = Src[0];
@@ -589,7 +602,7 @@ UBOOL UViewport::DumpScreenPng( const TCHAR* Filename )
 	FArchive* Ar = GFileManager->CreateFileWriter( Filename );
 	if( Ar )
 	{
-		Result = stbi_write_png_to_func( WritePngData, Ar, SizeX, SizeY, 3, Rgb, SizeX*3 )!=0 && !Ar->IsError();
+		Result = stbi_write_png_to_func( WritePngData, Ar, USize, VSize, 3, Rgb, USize*3 )!=0 && !Ar->IsError();
 		delete Ar;
 	}
 	Mark.Pop();

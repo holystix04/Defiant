@@ -51,6 +51,13 @@ void main()
 	vec4 Lit = Diffuse;
 	if( PastFull && (C.Flags & SCENE_Overbright)!=0u )
 		Lit.rgb += Over.rgb;
+
+	// Never less than no light. With multisampling, a pixel whose centre
+	// lies outside a triangle that covers some of its samples gets the
+	// vertices' light carried on past the triangle's edge, which at the edge
+	// of a small, dark one goes below nothing; past full, such light came
+	// out as bright specks, RollOff's square of it (PLAN.md M82, M94).
+	Lit.rgb = max( Lit.rgb, vec3(0.0) );
 	vec4 Color = Lit;
 	if( (C.Flags & SCENE_Texture0)!=0u )
 	{

@@ -130,8 +130,11 @@ UBOOL UHardwareRenderDevice::Init( UViewport* InViewport, INT NewX, INT NewY, IN
 	Window = ((UWindowsViewport*)Viewport)->Window;
 	RayTracing = 0;
 	AlphaToCoverage = 0;
-	TraceMuted = TraceEveryRay = 0;
+	TraceMuted = 0;
+	TraceFlags = 0;
+	TraceRebuild = TraceAllTraced = TraceOneFrame = 0;
 	FrameGpuMs = -1.f;
+	FrameBuildMs = FrameWaitMs = 0.f;
 
 	// The benchmark (PLAN.md M93) measures ray tracing whatever the
 	// settings say, and frames that don't wait for the display. Neither
@@ -243,13 +246,14 @@ void UHardwareRenderDevice::Flush()
 
 //
 // Lets go of the textures taken out of the cache, now that no frame uses
-// them.
+// them: all of them, or the Count that were taken out first.
 //
-void UHardwareRenderDevice::RetireTextures()
+void UHardwareRenderDevice::RetireTextures( INT Count )
 {
-	for( INT i=0; i<RetiredTextures.Num(); i++ )
+	Count = Min( Count, RetiredTextures.Num() );
+	for( INT i=0; i<Count; i++ )
 		DestroyTexture( RetiredTextures(i) );
-	RetiredTextures.Empty();
+	RetiredTextures.Remove( 0, Count );
 }
 
 //
@@ -413,9 +417,10 @@ UBOOL UHardwareRenderDevice::Exec( const TCHAR* Cmd, FOutputDevice& Ar )
 	else if( ParseCommand(&Cmd,TEXT("GetGpuTime")) )
 	{
 		// For the benchmark: the last finished frame's time on the GPU, in
-		// milliseconds, or nothing if the device can't say.
+		// milliseconds, how much of it went before the drawing, and how long
+		// the CPU waited for it; or nothing if the device can't say.
 		if( FrameGpuMs>=0.f )
-			Ar.Logf( TEXT("%.4f"), FrameGpuMs );
+			Ar.Logf( TEXT("%.4f %.4f %.4f"), FrameGpuMs, FrameBuildMs, FrameWaitMs );
 		return 1;
 	}
 	else if( ParseCommand(&Cmd,TEXT("RTMODE")) )
@@ -436,18 +441,49 @@ UBOOL UHardwareRenderDevice::Exec( const TCHAR* Cmd, FOutputDevice& Ar )
 					Mode = i;
 			if( Mode==INDEX_NONE )
 			{
-				Ar.Log( TEXT("RTMODE: OFF for no ray tracing; SHADOWS for hard shadows alone; SOFT for soft shadows; AO for hard shadows and ambient occlusion; FULL for soft shadows, ambient occlusion and bounce light; then EVERYRAY to trace the rays that can't change a pixel as well") );
+				Ar.Log( TEXT("RTMODE: OFF for no ray tracing; SHADOWS for hard shadows alone; SOFT for soft shadows; AO for hard shadows and ambient occlusion; FULL for soft shadows, ambient occlusion and bounce light; then, for measuring, EVERYRAY to trace the rays that can't change a pixel as well, NORAYS for none at all, or NOLIGHTS to look at no light either") );
 				return 1;
 			}
 			TraceMuted			 = Mode==0;
 			RayTracedSoftShadows = Mode==2 || Mode==4;
 			RayTracedAO			 = Mode==3 || Mode==4;
 			RayTracedBounce		 = Mode==4 ? (TraceBounce>0.f ? TraceBounce : 2.f) : 0.f;
-			TraceEveryRay		 = ParseCommand(&Cmd,TEXT("EVERYRAY"));
+			TraceFlags = 0;
+			for( UBOOL More=1; More; )
+			{
+				More = 0;
+				if( ParseCommand(&Cmd,TEXT("EVERYRAY")) )
+					TraceFlags |= TRACEDEBUG_EveryRay, More = 1;
+				if( ParseCommand(&Cmd,TEXT("NORAYS")) )
+					TraceFlags |= TRACEDEBUG_NoRays, More = 1;
+				if( ParseCommand(&Cmd,TEXT("NOLIGHTS")) )
+					TraceFlags |= TRACEDEBUG_NoLights, More = 1;
+			}
 		}
-		Ar.Logf( TEXT("RTMODE %s%s"),
+		Ar.Logf( TEXT("RTMODE %s%s%s"),
 			TraceMuted ? Modes[0] : RayTracedSoftShadows ? (RayTracedAO ? Modes[4] : Modes[2]) : RayTracedAO ? Modes[3] : Modes[1],
-			TraceEveryRay ? TEXT(" EVERYRAY") : TEXT("") );
+			(TraceFlags & TRACEDEBUG_EveryRay) ? TEXT(" EVERYRAY") : TEXT(""),
+			(TraceFlags & TRACEDEBUG_NoRays) ? TEXT(" NORAYS") : TEXT(""),
+			(TraceFlags & TRACEDEBUG_NoLights) ? TEXT(" NOLIGHTS") : TEXT("") );
+		return 1;
+	}
+	else if( ParseCommand(&Cmd,TEXT("RTOPT")) )
+	{
+		// How the device goes about ray tracing, for measuring one way
+		// against another on the same frames (PLAN.md M94). None of them
+		// changes what is drawn, and nothing is saved.
+		if( ParseCommand(&Cmd,TEXT("REBUILD")) )
+			TraceRebuild = appAtoi(Cmd)!=0;
+		else if( ParseCommand(&Cmd,TEXT("ALLTRACED")) )
+			TraceAllTraced = appAtoi(Cmd)!=0;
+		else if( ParseCommand(&Cmd,TEXT("ONEFRAME")) )
+			TraceOneFrame = appAtoi(Cmd)!=0;
+		else if( *Cmd )
+		{
+			Ar.Log( TEXT("RTOPT: REBUILD 1 builds every acceleration structure each frame, 0 only those that changed; ALLTRACED 1 draws every light map with the shader that traces, 0 those with nothing to trace with the one that doesn't; ONEFRAME 1 waits for the card to draw a frame before the next is recorded, 0 records it meanwhile") );
+			return 1;
+		}
+		Ar.Logf( TEXT("RTOPT REBUILD %i ALLTRACED %i ONEFRAME %i"), TraceRebuild, TraceAllTraced, TraceOneFrame );
 		return 1;
 	}
 	else if( ParseCommand(&Cmd,TEXT("RTDEBUG")) )

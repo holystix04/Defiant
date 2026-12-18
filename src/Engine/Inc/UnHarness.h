@@ -38,6 +38,10 @@
 	  BENCHMAPS=a,b,...     the maps (default: a list of eight)
 	  BENCHCAMERAS=n        cameras a map (default 4)
 	  BENCHFRAMES=n         frames measured in each mode (default 120)
+	  BENCHWARM=n           frames of a mode before those (default 20)
+	  BENCHMODES=a,b,...    the modes, of those it has (default: all)
+	  BENCHPICTURES=n       pairs of pictures written where two modes that
+	                        should draw the same don't (default 8)
 	  BENCHDEVICE=class     the render device (default VulkanDrv's, which
 	                        is the one that traces rays)
 	Its results are the log's "Benchmark:" lines; without LOG=, the log of
@@ -163,6 +167,11 @@ public:
 	void EndFrame( UEngine* Engine, UViewport* Viewport, ULevel* Level );
 	UBOOL ViewOverride( FVector& Location, FRotator& Rotation );
 
+	// The frames being drawn are compared with each other: the viewport's
+	// clock stands still for them, so that no texture goes on to its next
+	// frame, and none that makes itself up as it goes makes anything new.
+	UBOOL HoldsClock;
+
 private:
 	// Where the run is.
 	enum EState
@@ -180,7 +189,10 @@ private:
 	ULevel*					FromLevel;		// The level the travel left, to tell the new one from.
 	TArray<FHarnessShot>	Cameras;
 	INT						iCamera, iMode;
-	INT						NumModes;		// One, if the device traces no rays.
+	TArray<INT>				Modes;			// The modes that run, in their order; one, if the device traces no rays.
+	TArray<FString>			ModeNames;		// Those BENCHMODES= asked for.
+	UBOOL					Traces;			// The device traces rays.
+	INT						MaxPictures;
 	INT						ModeFrame;		// Frames in this mode at this camera.
 	DOUBLE					LastTime;		// When the last frame ended, in real seconds.
 	INT						Results;
@@ -189,13 +201,17 @@ private:
 	INT						NumCameras, WarmFrames, Frames;
 
 	// The mode's frames.
-	TArray<FLOAT>			FrameMs, GpuMs;
+	TArray<FLOAT>			FrameMs, GpuMs, BuildMs, WaitMs;
 	TCHAR					Stats[1024];
-	TArray<FColor>			Shot, Shot2;	// Two frames in a row, after the timed ones.
-	TArray<FColor>			Reference;		// The first of the mode this one is compared with.
-	INT						ReferenceMode;
+	INT						Twin;			// The mode this one should draw the same picture as, or none.
+	TArray<FColor>			Own[2];			// Two frames of the mode, after the timed ones,
+	TArray<FColor>			Other[2];		// and two of its twin, one before them and one after.
+	INT						ShotX, ShotY;	// Their size.
+	INT						Pictures;		// Pairs of pictures written so far,
+	INT						PictureMap, PictureCamera;	// and where the last was taken: a camera gives one.
 
 	void NextMap( UEngine* Engine, UViewport* Viewport, ULevel* Level );
+	void SetMode( UViewport* Viewport, INT Mode );
 	void BeginMode( UViewport* Viewport );
 	void EndMode( ULevel* Level );
 };

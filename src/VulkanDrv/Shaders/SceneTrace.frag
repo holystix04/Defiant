@@ -155,6 +155,16 @@ const uint DebugRays	= 5u;
 // too (RTMODE's EVERYRAY, PLAN.md M93), as before M92.
 const uint DebugView	 = 0xffu;
 const uint DebugEveryRay = 0x100u;
+
+// For measuring (RTMODE's NORAYS, PLAN.md M94): no ray is traced, each
+// answering that nothing was in its way, which leaves what the shader costs
+// without them.
+const uint DebugNoRays	 = 0x200u;
+
+// For measuring too (RTMODE's NOLIGHTS, PLAN.md M94): no light is looked
+// at, so nothing is traced from one either, which leaves what the shader
+// costs a pixel before its first light.
+const uint DebugNoLights = 0x400u;
 const float RaysStep	= 4.0;	// How much brighter, in 255, each ray makes RTDEBUG RAYS' pixel.
 
 // Soft shadows and ambient occlusion (PLAN.md M79).
@@ -187,6 +197,9 @@ vec3 TraceDebugColor = vec3( 0.0 );
 
 // How many rays the pixel has traced, for RTDEBUG RAYS.
 int TraceRays = 0;
+
+// DebugNoRays, for Blocked and Nearest.
+bool TraceNoRays = false;
 
 //
 // UnLight.cpp's sine and cosine tables (FGlobalMath), by their index: 65536
@@ -353,6 +366,8 @@ bool Blocked( FTraceFrame Frame, vec3 Start, vec3 Dir, float Far, uint Mask, uin
 {
 	// Hits on masked triangles are looked at one by one; on the others too,
 	// if some instances are to be passed over.
+	if( TraceNoRays )
+		return false;
 	bool Filter = Ignore!=NoInstance || Also!=NoInstance;
 	uint Flags = gl_RayFlagsTerminateOnFirstHitEXT | (Filter ? gl_RayFlagsNoOpaqueEXT : gl_RayFlagsNoneEXT);
 	rayQueryEXT Query;
@@ -383,6 +398,8 @@ bool Blocked( FTraceFrame Frame, vec3 Start, vec3 Dir, float Far, uint Mask, uin
 //
 float Nearest( FTraceFrame Frame, vec3 Start, vec3 Dir, float Far, uint Ignore )
 {
+	if( TraceNoRays )
+		return Far;
 	uint Flags = Ignore!=NoInstance ? gl_RayFlagsNoOpaqueEXT : gl_RayFlagsNoneEXT;
 	rayQueryEXT Query;
 	rayQueryInitializeEXT( Query, Scene, Flags, MaskAll, Start, 0.0, Dir, Far );
@@ -648,12 +665,13 @@ vec3 Shadowed( vec3 LightMap )
 	int Traced	= 0;
 	bool Soft	= (C.Flags & SCENE_SoftShadows)!=0u;
 	bool EveryRay = (Surf.Debug & DebugEveryRay)!=0u;
+	TraceNoRays = (Surf.Debug & DebugNoRays)!=0u;
 
 	// Nothing is traced where no ray could change the pixel: on a light map
 	// none of whose lights can lose anything this frame, and where it is
 	// black.
 	bool Rays = NeedsRays( LightMap, Surf.Debug );
-	if( Surf.Traced!=0u && Rays )
+	if( Surf.Traced!=0u && Rays && (Surf.Debug & DebugNoLights)==0u )
 	{
 		for( uint i=0u; i<NumLights; i++ )
 		{
@@ -797,6 +815,7 @@ vec3 MeshShadowed( vec3 Lit, vec4 Shares, vec4 ShortGone )
 	FTraceFrame Frame = Mesh.Frame;
 	uint NumLights = min( Mesh.NumLights, MaxActorLights );
 	uint LastLight = max( Mesh.FrameLights, 1u ) - 1u;
+	TraceNoRays = (Mesh.Debug & DebugNoRays)!=0u;
 	float Z;
 	vec3 P = PixelInWorld( Mesh.Origin, Mesh.XAxis, Mesh.YAxis, Mesh.ZAxis, Z );
 
@@ -824,7 +843,7 @@ vec3 MeshShadowed( vec3 Lit, vec4 Shares, vec4 ShortGone )
 
 	// Nothing is traced where the mesh is black.
 	bool Rays = NeedsRays( Lit, Mesh.Debug );
-	if( !Rays )
+	if( !Rays || (Mesh.Debug & DebugNoLights)!=0u )
 		NumLights = 0u;
 	for( uint k=0u; k<NumLights; k++ )
 	{
