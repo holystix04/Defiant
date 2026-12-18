@@ -67,6 +67,15 @@ In [WinDrv.WindowsClient]:
   FullscreenViewportX, FullscreenViewportY
       The full-screen size. 0 and 0 take the desktop's size. Full screen
       is a borderless window over the whole display, whatever the size.
+  Monitor=0
+      The display the game and the intro movie open on, with more than
+      one. 0 is the desktop's main display; 1, 2 and so on are the
+      displays as the game numbers them, which the settings overlay lists
+      with their names, sizes and places (and the log, as Display 1 and
+      so on). One that isn't there plays on the main display. On Linux
+      with Wayland, a game in a window opens where the desktop puts it,
+      since a window can't place itself there, but full screen fills the
+      display chosen.
   HorPlusFOV=True
       On a wide frame, keep the height of view a 4:3 frame has and see more
       at the sides. False crops the view instead, as the original did.

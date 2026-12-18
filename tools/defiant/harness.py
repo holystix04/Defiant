@@ -140,6 +140,8 @@ INI_CHANGES = {
         "WindowedViewportX": "640",
         "WindowedViewportY": "480",
         "WindowedColorBits": "32",
+        # The primary display, whichever the player chose.
+        "Monitor": "0",
         "UseDirectInput": "False",
         # Input is the recording's alone, whatever is plugged in.
         "UseJoystick": "False",
