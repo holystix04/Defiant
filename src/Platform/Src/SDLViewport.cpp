@@ -377,7 +377,7 @@ void UWindowsViewport::OpenWindow( DWORD InParentWindow, UBOOL IsTemporary, INT 
 	if( !RenDev && GHarness.Benchmark )
 	{
 		// A benchmark is of ray tracing first, which is VulkanDrv's, so it
-		// starts that one whatever the ini names (PLAN.md M92), and falls
+		// starts that one whatever the ini names (PLAN.md M93), and falls
 		// back on the ini's. BENCHDEVICE= names another one to measure.
 		FString Device = TEXT("VulkanDrv.VulkanRenderDevice");
 		Parse( appCmdLine(), TEXT("BENCHDEVICE="), Device );

@@ -381,7 +381,7 @@ enum ETraceDebug
 };
 
 // With the view, in what the shaders are told: RTMODE's EVERYRAY, which has
-// them trace the rays that can't change a pixel as well (PLAN.md M91, M92).
+// them trace the rays that can't change a pixel as well (PLAN.md M92, M93).
 #define TRACEDEBUG_EveryRay	0x100
 
 // The most lights a surface's shadows are traced from: the strongest of its
@@ -403,7 +403,7 @@ struct FTraceSurface
 	UBOOL		Baked[TRACE_SURFACE_LIGHTS];	// The light map has the Bsp's shadows in this light.
 	FVector		Bounce;		// The most bounce light gives back where the shadows take light off (PLAN.md M80); nothing without it.
 
-	// What says which rays needn't be traced (PLAN.md M91).
+	// What says which rays needn't be traced (PLAN.md M92).
 	FBox		Bounds;		// A box round wherever its pixels can be in the world, as it is drawn; not valid where that isn't known.
 	FLOAT		StartOff;	// How far from its pixel a ray starts, at most.
 	DWORD		Clear;		// A bit a light: one with Baked that no mover or mesh can stand in the way of, anywhere in Bounds, this frame. Known once the frame's meshes are (FindClearLights).

@@ -51,7 +51,7 @@
 // were made as if they weren't there, and lamps that stay put stand in
 // masked fittings that would throw bars of shadow all round them.
 //
-// A ray that can't change the pixel isn't traced (PLAN.md M91):
+// A ray that can't change the pixel isn't traced (PLAN.md M92):
 //   - nothing is traced where the light map, or the mesh, is black, since
 //     nothing comes off nothing and nothing darkens it; with soft shadows
 //     or ambient occlusion, whose pixels share their rays across each 2x2
@@ -152,7 +152,7 @@ const uint DebugAO		= 4u;
 const uint DebugRays	= 5u;
 
 // With the view: every ray is traced, those that can't change the pixel
-// too (RTMODE's EVERYRAY, PLAN.md M92), as before M91.
+// too (RTMODE's EVERYRAY, PLAN.md M93), as before M92.
 const uint DebugView	 = 0xffu;
 const uint DebugEveryRay = 0x100u;
 const float RaysStep	= 4.0;	// How much brighter, in 255, each ray makes RTDEBUG RAYS' pixel.
@@ -698,7 +698,7 @@ vec3 Shadowed( vec3 LightMap )
 			vec3 Dir	= ToLight / Dist;
 			float Far	= Dist - 1.0;
 
-			// With every ray traced, as before M91: the Bsp's first, and
+			// With every ray traced, as before M92: the Bsp's first, and
 			// the others where it doesn't hide the light.
 			if( IsBaked && EveryRay )
 			{

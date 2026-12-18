@@ -32,7 +32,7 @@
 	  -HARNESS              just the repeatable run
 	A replay takes its tick rate and seed from the recording.
 
-	The benchmark (PLAN.md M92, UnBenchmark.cpp) is a test run of its own:
+	The benchmark (PLAN.md M93, UnBenchmark.cpp) is a test run of its own:
 	  -BENCHMARK            measure frame times at cameras on a list of
 	                        maps, in each ray tracing mode, and stop
 	  BENCHMAPS=a,b,...     the maps (default: a list of eight)

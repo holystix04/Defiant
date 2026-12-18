@@ -1,5 +1,5 @@
 /*=============================================================================
-	UnBenchmark.cpp: the benchmark (PLAN.md M92): a test run that measures
+	UnBenchmark.cpp: the benchmark (PLAN.md M93): a test run that measures
 	how long frames take, for the owner's GPU to say what lavapipe can't.
 
 	-BENCHMARK on the command line starts it (UnHarness.h has its
@@ -12,7 +12,7 @@
 	waiting for the display, and the device is asked how long its commands
 	took the GPU. Two more frames are read back: a mode whose picture should
 	be another's, pixel for pixel (one without the rays that can't change a
-	pixel against the one with every ray, PLAN.md M91), is compared with it,
+	pixel against the one with every ray, PLAN.md M92), is compared with it,
 	and with its own next frame, which says how much of a difference is the
 	level's own doing (animated textures don't pause).
 
