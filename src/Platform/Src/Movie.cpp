@@ -13,6 +13,7 @@
 #include "AudioLib.h"
 #include "Cinepak.h"
 #include "Core.h"
+#include "Monitors.h"
 #include "Platform.h"
 
 /*-----------------------------------------------------------------------------
@@ -166,22 +167,33 @@ UBOOL appPlayMovie( const TCHAR* Filename )
 	debugf( NAME_Init, TEXT("Movie %s: %ix%i Cinepak, %i frames at %.2f a second%s"), Filename, Movie.Width, Movie.Height, Movie.FrameOffsets.Num(), Movie.FramesPerSecond, HasSound ? TEXT(", with sound") : TEXT("") );
 
 	// A window: the whole screen if the game starts in one, else one of the
-	// movie's size.
+	// movie's size, on the display the game opens on.
 	if( !SDL_InitSubSystem( SDL_INIT_VIDEO ) )
 	{
 		debugf( NAME_Warning, TEXT("Movie: SDL could not start its video: %s"), SDL_GetError() );
 		return 0;
 	}
 	UBOOL Fullscreen = 0;
+	INT Monitor = 0;
 	GConfig->GetBool( TEXT("WinDrv.WindowsClient"), TEXT("StartupFullscreen"), Fullscreen );
-	SDL_Window* Window = SDL_CreateWindow( "", Movie.Width, Movie.Height, Fullscreen ? SDL_WINDOW_FULLSCREEN : 0 );
+	GConfig->GetInt( TEXT("WinDrv.WindowsClient"), TEXT("Monitor"), Monitor );
+	SDL_DisplayID Display = DisplayOfMonitor( Monitor );
+
+	// Placed in the middle of that display, as the original's was in the
+	// middle of the screen. On Wayland, where a window can't place itself,
+	// full screen still goes to that display; a window goes where the
+	// desktop puts it.
+	SDL_PropertiesID Props = SDL_CreateProperties();
+	SDL_SetNumberProperty( Props, SDL_PROP_WINDOW_CREATE_X_NUMBER, SDL_WINDOWPOS_CENTERED_DISPLAY(Display) );
+	SDL_SetNumberProperty( Props, SDL_PROP_WINDOW_CREATE_Y_NUMBER, SDL_WINDOWPOS_CENTERED_DISPLAY(Display) );
+	SDL_SetNumberProperty( Props, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, Movie.Width );
+	SDL_SetNumberProperty( Props, SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, Movie.Height );
+	SDL_SetBooleanProperty( Props, SDL_PROP_WINDOW_CREATE_FULLSCREEN_BOOLEAN, Fullscreen!=0 );
+	SDL_Window* Window = SDL_CreateWindowWithProperties( Props );
+	SDL_DestroyProperties( Props );
 	SDL_Renderer* Renderer = NULL;
 	if( Window )
 	{
-		// In the middle of the screen, as the original's was: the system's
-		// own choice can be off it.
-		if( !Fullscreen )
-			SDL_SetWindowPosition( Window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED );
 		Renderer = SDL_CreateRenderer( Window, "vulkan" );
 		if( !Renderer )
 			Renderer = SDL_CreateRenderer( Window, NULL );
@@ -197,7 +209,9 @@ UBOOL appPlayMovie( const TCHAR* Filename )
 		SDL_QuitSubSystem( SDL_INIT_VIDEO );
 		return 0;
 	}
-	debugf( NAME_Init, TEXT("Movie: drawn by SDL's %s renderer"), SDL_GetRendererName(Renderer) );
+	TCHAR DisplayName[256];
+	appFromUtf8( SDL_GetDisplayName(Display) ? SDL_GetDisplayName(Display) : "", DisplayName, ARRAY_COUNT(DisplayName) );
+	debugf( NAME_Init, TEXT("Movie: drawn by SDL's %s renderer, on %s (Monitor=%i)"), SDL_GetRendererName(Renderer), DisplayName, Monitor );
 	SDL_SetRenderLogicalPresentation( Renderer, Movie.Width, Movie.Height, SDL_LOGICAL_PRESENTATION_LETTERBOX );
 	SDL_SetRenderVSync( Renderer, 1 );
 	if( Fullscreen )

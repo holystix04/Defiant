@@ -9,6 +9,7 @@
 =============================================================================*/
 
 #include "SDLDrv.h"
+#include "Monitors.h"
 #include "Platform.h"
 
 /*-----------------------------------------------------------------------------
@@ -326,13 +327,15 @@ void UWindowsViewport::OpenWindow( DWORD InParentWindow, UBOOL IsTemporary, INT 
 		INT Height = NewY!=INDEX_NONE ? NewY : C->WindowedViewportY;
 		if( !Window )
 		{
-			// A new window, in the middle of the screen unless asked.
+			// A new window, in the middle of the display the Monitor
+			// setting names unless asked; full screen goes there too.
 			char Title[256];
 			appToUtf8( LocalizeGeneral("Product",appPackage()), Title, sizeof(Title) );
+			SDL_DisplayID Display = DisplayOfMonitor( C->Monitor );
 			SDL_PropertiesID Props = SDL_CreateProperties();
 			SDL_SetStringProperty( Props, SDL_PROP_WINDOW_CREATE_TITLE_STRING, Title );
-			SDL_SetNumberProperty( Props, SDL_PROP_WINDOW_CREATE_X_NUMBER, OpenX!=INDEX_NONE ? OpenX : SDL_WINDOWPOS_CENTERED );
-			SDL_SetNumberProperty( Props, SDL_PROP_WINDOW_CREATE_Y_NUMBER, OpenY!=INDEX_NONE ? OpenY : SDL_WINDOWPOS_CENTERED );
+			SDL_SetNumberProperty( Props, SDL_PROP_WINDOW_CREATE_X_NUMBER, OpenX!=INDEX_NONE ? OpenX : SDL_WINDOWPOS_CENTERED_DISPLAY(Display) );
+			SDL_SetNumberProperty( Props, SDL_PROP_WINDOW_CREATE_Y_NUMBER, OpenY!=INDEX_NONE ? OpenY : SDL_WINDOWPOS_CENTERED_DISPLAY(Display) );
 			SDL_SetNumberProperty( Props, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, Width );
 			SDL_SetNumberProperty( Props, SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, Height );
 			SDL_SetBooleanProperty( Props, SDL_PROP_WINDOW_CREATE_RESIZABLE_BOOLEAN, true );
@@ -358,6 +361,7 @@ void UWindowsViewport::OpenWindow( DWORD InParentWindow, UBOOL IsTemporary, INT 
 			SDL_SetPointerProperty( SDL_GetWindowProperties(Window), VIEWPORT_PROPERTY, this );
 			SDL_StartTextInput( Window );
 			Closing = 0;
+			PlaceOnMonitor = (OpenX==INDEX_NONE);
 			debugf( NAME_Log, TEXT("Opened viewport") );
 			DoSetActive = DoRepaint = 1;
 		}
@@ -698,6 +702,17 @@ UBOOL UWindowsViewport::ResizeViewport( DWORD NewBlitFlags, INT InNewX, INT InNe
 		SavedCaps       = Caps;
 	}
 
+	// Full screen on the display the Monitor setting names, the first time
+	// and when the setting changes; else on the one the window is on. The
+	// window comes back in the middle of that display.
+	SDL_DisplayID PlaceDisplay = 0;
+	if( (NewBlitFlags & BLIT_Fullscreen) && PlaceOnMonitor && Window )
+	{
+		PlaceDisplay = DisplayOfMonitor( Client->Monitor );
+		SavedWindowX = SavedWindowY = SDL_WINDOWPOS_CENTERED_DISPLAY(PlaceDisplay);
+		PlaceOnMonitor = 0;
+	}
+
 	// Only a temporary viewport has its pixels in memory.
 	if( !(NewBlitFlags & BLIT_Temporary) )
 		ScreenPointer = NULL;
@@ -719,6 +734,11 @@ UBOOL UWindowsViewport::ResizeViewport( DWORD NewBlitFlags, INT InNewX, INT InNe
 		if( Window )
 		{
 			HoldCount++;
+
+			// The position names the display: on Wayland, where a window
+			// can't place itself, SDL takes it as the display to fill.
+			if( PlaceDisplay )
+				SDL_SetWindowPosition( Window, SDL_WINDOWPOS_CENTERED_DISPLAY(PlaceDisplay), SDL_WINDOWPOS_CENTERED_DISPLAY(PlaceDisplay) );
 			SDL_SetWindowFullscreenMode( Window, NULL );
 			SDL_SetWindowFullscreen( Window, true );
 			SDL_SyncWindow( Window );
@@ -761,9 +781,14 @@ UBOOL UWindowsViewport::ResizeViewport( DWORD NewBlitFlags, INT InNewX, INT InNe
 	// What the game asked for, as it came out; the window's own changes,
 	// a drag of its edge, aren't logged.
 	if( Window && !(NewBlitFlags & BLIT_NoWindowChange) )
-		debugf( NAME_Log, TEXT("Viewport: %ix%i %s%s, pixel density %.2f"), SizeX, SizeY,
+	{
+		SDL_DisplayID Display = SDL_GetDisplayForWindow( Window );
+		TCHAR DisplayName[256];
+		appFromUtf8( Display && SDL_GetDisplayName(Display) ? SDL_GetDisplayName(Display) : "", DisplayName, ARRAY_COUNT(DisplayName) );
+		debugf( NAME_Log, TEXT("Viewport: %ix%i %s%s, pixel density %.2f, on %s"), SizeX, SizeY,
 			(BlitFlags & BLIT_Fullscreen) ? TEXT("full screen") : TEXT("windowed"),
-			AtDesktopSize ? TEXT(" at the desktop's size") : TEXT(""), PixelDensity() );
+			AtDesktopSize ? TEXT(" at the desktop's size") : TEXT(""), PixelDensity(), DisplayName );
+	}
 
 	// Keep the size for the next time; the desktop's stays 0, to follow it.
 	if( RenDev && !GIsEditor && NewX && NewY )
@@ -833,11 +858,12 @@ FLOAT UWindowsViewport::PixelDensity()
 }
 
 //
-// The size of the desktop the window is on, in pixels.
+// The size of the desktop the window is on, in pixels, or of the one it is
+// going to, full screen.
 //
 void UWindowsViewport::DesktopSize( INT& X, INT& Y )
 {
-	SDL_DisplayID Display = Window ? SDL_GetDisplayForWindow( Window ) : 0;
+	SDL_DisplayID Display = PlaceOnMonitor ? DisplayOfMonitor( GetOuterUWindowsClient()->Monitor ) : Window ? SDL_GetDisplayForWindow( Window ) : 0;
 	const SDL_DisplayMode* Mode = SDL_GetDesktopDisplayMode( Display ? Display : SDL_GetPrimaryDisplay() );
 	if( Mode )
 	{
@@ -849,6 +875,34 @@ void UWindowsViewport::DesktopSize( INT& X, INT& Y )
 		X = 640;
 		Y = 480;
 	}
+}
+
+//
+// Puts the window on the display the client's Monitor setting names, when
+// the setting changes: full screen, it fills that display; a window goes
+// to the middle of it, and goes full screen there. (On Wayland, where a
+// window can't place itself, a window stays where it is until then.)
+//
+void UWindowsViewport::MoveToMonitor()
+{
+	guard(UWindowsViewport::MoveToMonitor);
+	if( !Window || (BlitFlags & BLIT_Temporary) || HoldCount )
+		return;
+	UWindowsClient* Client = GetOuterUWindowsClient();
+	PlaceOnMonitor = 1;
+	if( BlitFlags & BLIT_Fullscreen )
+	{
+		// Full screen again, at the configured size, which may be the new
+		// display's own.
+		if( RenDev )
+			RenDev->SetRes( Client->FullscreenViewportX, Client->FullscreenViewportY, ColorBytes, 1 );
+	}
+	else
+	{
+		SDL_DisplayID Display = DisplayOfMonitor( Client->Monitor );
+		SDL_SetWindowPosition( Window, SDL_WINDOWPOS_CENTERED_DISPLAY(Display), SDL_WINDOWPOS_CENTERED_DISPLAY(Display) );
+	}
+	unguard;
 }
 
 //
