@@ -381,8 +381,8 @@ enum ETraceDebug
 };
 
 // With the view, in what the shaders are told, for measuring (RTMODE,
-// PLAN.md M92, M93): EVERYRAY has them trace the rays that can't change a
-// pixel as well (M91); NORAYS, no ray at all, each answering that nothing
+// PLAN.md M93, M94): EVERYRAY has them trace the rays that can't change a
+// pixel as well (M92); NORAYS, no ray at all, each answering that nothing
 // was in its way; NOLIGHTS, no light looked at, so no ray either.
 #define TRACEDEBUG_EveryRay		0x100
 #define TRACEDEBUG_NoRays		0x200
@@ -407,7 +407,7 @@ struct FTraceSurface
 	UBOOL		Baked[TRACE_SURFACE_LIGHTS];	// The light map has the Bsp's shadows in this light.
 	FVector		Bounce;		// The most bounce light gives back where the shadows take light off (PLAN.md M80); nothing without it.
 
-	// What says which rays needn't be traced (PLAN.md M91).
+	// What says which rays needn't be traced (PLAN.md M92).
 	FBox		Bounds;		// A box round wherever its pixels can be in the world, as it is drawn; not valid where that isn't known.
 	FLOAT		StartOff;	// How far from its pixel a ray starts, at most.
 	DWORD		Clear;		// A bit a light: one with Baked that no mover or mesh can stand in the way of, anywhere in Bounds, this frame. Known once the frame's meshes are (FindClearLights).
@@ -607,9 +607,9 @@ public:
 	BYTE			TraceDebug;			// ETraceDebug, from the RTDEBUG command.
 	UBOOL			TraceMuted;			// RTMODE OFF: nothing is traced, though the device could.
 	DWORD			TraceFlags;			// RTMODE's EVERYRAY, NORAYS and NOLIGHTS, as TRACEDEBUG_ bits.
-	UBOOL			TraceRebuild;		// RTOPT REBUILD: every acceleration structure of a frame is built or refitted, changed or not, as before M93.
-	UBOOL			TraceAllTraced;		// RTOPT ALLTRACED: a light map with nothing to trace is drawn with the shader that traces all the same, as before M93.
-	UBOOL			TraceOneFrame;		// RTOPT ONEFRAME: a frame isn't recorded until the device has drawn the last one, as before M93.
+	UBOOL			TraceRebuild;		// RTOPT REBUILD: every acceleration structure of a frame is built or refitted, changed or not, as before M94.
+	UBOOL			TraceAllTraced;		// RTOPT ALLTRACED: a light map with nothing to trace is drawn with the shader that traces all the same, as before M94.
+	UBOOL			TraceOneFrame;		// RTOPT ONEFRAME: a frame isn't recorded until the device has drawn the last one, as before M94.
 	FLOAT			TraceBounce;		// RayTracedBounce as the settings have it, which RTMODE FULL puts back.
 	FLOAT			FrameGpuMs;			// How long the last finished frame's commands took the GPU, in milliseconds; less than 0 if the device can't say.
 	FLOAT			FrameBuildMs;		// How much of that went before its drawing: its uploads, and the acceleration structures' builds.

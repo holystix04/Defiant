@@ -1,5 +1,5 @@
 /*=============================================================================
-	UnBenchmark.cpp: the benchmark (PLAN.md M92): a test run that measures
+	UnBenchmark.cpp: the benchmark (PLAN.md M93): a test run that measures
 	how long frames take, for the owner's GPU to say what lavapipe can't.
 
 	-BENCHMARK on the command line starts it (UnHarness.h has its
@@ -15,7 +15,7 @@
 	long the CPU waited for the frame.
 
 	Then the pictures. A mode that should draw what another draws (its
-	twin: the same mode with every ray traced, PLAN.md M91, or gone about
+	twin: the same mode with every ray traced, PLAN.md M92, or gone about
 	another way) is compared with it pixel for pixel, on four frames: the
 	twin's, two of the mode's, the twin's again, so that what flickers from
 	one frame to the next shows in both. A paused level doesn't keep still: its
@@ -57,19 +57,19 @@ static const TCHAR* GBenchmarkMaps[] =
 // The modes, in the order they run: each one's name, the device's commands
 // that set it, with semicolons between (after the options are put back as
 // they start), and its twin, the mode whose picture it should draw, if any.
-//   -everyray is ray tracing as it was before M91 and M93: the rays that
+//   -everyray is ray tracing as it was before M92 and M94: the rays that
 //    can't change a pixel are traced as well, and a frame isn't recorded
 //    until the one before is drawn;
-//   -oneframe has only that last (M93);
+//   -oneframe has only that last (M94);
 //   -alltraced draws every light map with the shader that traces, where
 //    the others draw those with nothing to trace with the one that
-//    doesn't (M93);
+//    doesn't (M94);
 //   -norays traces none: what the shaders cost without them;
 //   -nolights looks at no light either, on every light map: what the
 //    shader that traces costs a pixel before its first light;
 //   -rebuild builds every acceleration structure each frame, as when
 //    everything moves, where the others build only what changed, which at
-//    a paused game's camera is nothing (M93).
+//    a paused game's camera is nothing (M94).
 struct FBenchmarkMode
 {
 	const TCHAR*	Name;

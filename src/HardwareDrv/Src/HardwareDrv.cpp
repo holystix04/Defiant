@@ -136,7 +136,7 @@ UBOOL UHardwareRenderDevice::Init( UViewport* InViewport, INT NewX, INT NewY, IN
 	FrameGpuMs = -1.f;
 	FrameBuildMs = FrameWaitMs = 0.f;
 
-	// The benchmark (PLAN.md M92) measures ray tracing whatever the
+	// The benchmark (PLAN.md M93) measures ray tracing whatever the
 	// settings say, and frames that don't wait for the display. Neither
 	// is saved.
 	if( GHarness.Benchmark )
@@ -426,7 +426,7 @@ UBOOL UHardwareRenderDevice::Exec( const TCHAR* Cmd, FOutputDevice& Ar )
 	else if( ParseCommand(&Cmd,TEXT("RTMODE")) )
 	{
 		// What is ray traced from now on, whatever the settings say, for
-		// comparing and for the benchmark (PLAN.md M92). Nothing is saved.
+		// comparing and for the benchmark (PLAN.md M93). Nothing is saved.
 		static const TCHAR* Modes[] = { TEXT("OFF"), TEXT("SHADOWS"), TEXT("SOFT"), TEXT("AO"), TEXT("FULL") };
 		if( !RayTracing )
 		{
@@ -470,7 +470,7 @@ UBOOL UHardwareRenderDevice::Exec( const TCHAR* Cmd, FOutputDevice& Ar )
 	else if( ParseCommand(&Cmd,TEXT("RTOPT")) )
 	{
 		// How the device goes about ray tracing, for measuring one way
-		// against another on the same frames (PLAN.md M93). None of them
+		// against another on the same frames (PLAN.md M94). None of them
 		// changes what is drawn, and nothing is saved.
 		if( ParseCommand(&Cmd,TEXT("REBUILD")) )
 			TraceRebuild = appAtoi(Cmd)!=0;

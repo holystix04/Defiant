@@ -126,9 +126,9 @@ void UVulkanRenderDevice::DrawBatch( UBOOL Lines )
 // constants, and for shadows, what they are traced against.
 //
 // A light map with shadows none of whose lights a ray could take light
-// from this frame (PLAN.md M91), which is known only now that the frame's
+// from this frame (PLAN.md M92), which is known only now that the frame's
 // meshes are, is drawn as one without: the shader that traces gives it the
-// light map as it is, and takes far longer to (M93). Not with ambient
+// light map as it is, and takes far longer to (M94). Not with ambient
 // occlusion, which traces wherever there is light, nor under RTDEBUG's
 // views.
 //

@@ -131,7 +131,7 @@ class UVulkanRenderDevice : public UHardwareRenderDevice
 
 	// Commands and their synchronization. A frame's commands and memory
 	// come in two sets: one is recorded while the device draws the frame
-	// before from the other (PLAN.md M93). They change places when a frame
+	// before from the other (PLAN.md M94). They change places when a frame
 	// is submitted, and the frame before is always done by then: the set
 	// being recorded is never one the device still reads.
 	VkCommandPool		CommandPool;
@@ -182,7 +182,7 @@ class UVulkanRenderDevice : public UHardwareRenderDevice
 
 	// The frame's draws, in their order, which go into its commands only
 	// at its end (IssueDraws): which shader a light map is drawn with
-	// depends on what the frame's meshes turn out to be (PLAN.md M93).
+	// depends on what the frame's meshes turn out to be (PLAN.md M94).
 	TArray<FVulkanDraw>	Draws;
 	FVulkanDraw			DrawState;			// What ApplyState last set, for the draws that follow.
 

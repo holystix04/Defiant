@@ -1320,7 +1320,7 @@ BYTE* UVulkanRenderDevice::AllocateStream( DWORD Size, DWORD Alignment, VkBuffer
 	// Written in order and never read back. With ray tracing the shaders
 	// read the frame's records, lights and tables from it at every pixel:
 	// VMA puts it in the card's own memory where the CPU can write that,
-	// and the log says which it got (PLAN.md M93).
+	// and the log says which it got (PLAN.md M94).
 	AllocInfo.usage			= VMA_MEMORY_USAGE_AUTO;
 	AllocInfo.flags			= VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT|VMA_ALLOCATION_CREATE_MAPPED_BIT;
 	AllocInfo.requiredFlags	= VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
@@ -1521,7 +1521,7 @@ void UVulkanRenderDevice::BeginFrame( FPlane ScreenClear )
 
 	// The device may still be drawing the last frame while this one is
 	// recorded, in the other set of commands and memory: EndFrame waits for
-	// it. (PLAN.md M93; RTOPT ONEFRAME waits here, as it was.)
+	// it. (PLAN.md M94; RTOPT ONEFRAME waits here, as it was.)
 	if( TraceOneFrame )
 		WaitForFrame();
 	if( !ColorImage || FrameX!=Viewport->SizeX || FrameY!=Viewport->SizeY )

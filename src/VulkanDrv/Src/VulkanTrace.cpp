@@ -135,7 +135,7 @@ struct FVulkanTraceSurface
 	DWORD	FrameLights;	// How many lights the frame has.
 	DWORD	Frame[2];		// The frame's tables (FVulkanTraceFrame), by their address.
 	DWORD	Masked;			// It is masked: its rays start towards the light.
-	DWORD	Traced;			// How many of its lights a ray could take from it: with none, the shader traces nothing (PLAN.md M91).
+	DWORD	Traced;			// How many of its lights a ray could take from it: with none, the shader traces nothing (PLAN.md M92).
 	// Then NumLights lights, each its index in the frame's, with TRACE_BAKED
 	// if its light map has the Bsp's shadows in it, and TRACE_CLEAR as well
 	// if no mover or mesh can stand in its way (FTraceSurface::Clear).
@@ -383,7 +383,7 @@ static void TopLevelGeometry( VkDeviceAddress InstanceAddress, VkAccelerationStr
 
 	// Built to be traced fast, though it is built far more often than a
 	// bottom level: on the owner's GPU the build takes no longer for it,
-	// and a frame with everything on takes the GPU 3% less (PLAN.md M93).
+	// and a frame with everything on takes the GPU 3% less (PLAN.md M94).
 	Info.flags			= VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR;
 	Info.mode			= VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
 	Info.geometryCount	= 1;
@@ -889,7 +889,7 @@ void UVulkanRenderDevice::BuildTraceScene()
 	// The meshes, all in the frame's memory: each refitted in the bottom
 	// level its actor's mesh had last frame, if it has the same triangles,
 	// or built; or left as it is, if its corners are where they were when
-	// that was built (PLAN.md M93): most meshes of a frame are furniture,
+	// that was built (PLAN.md M94): most meshes of a frame are furniture,
 	// or stand still. One left as it is after refits is built once more
 	// first, since a refitted one is slower to trace. Those of meshes not
 	// drawn for a while go first.
@@ -1015,7 +1015,7 @@ void UVulkanRenderDevice::BuildTraceScene()
 
 	// The top level is as it should be already if it was last built from
 	// these very instances, and none of their bottom levels is built or
-	// refitted this frame (PLAN.md M93): a frame in which nothing that
+	// refitted this frame (PLAN.md M94): a frame in which nothing that
 	// throws a shadow moved builds nothing.
 	DWORD SceneCrc = NumInstances ? appMemCrc( &Instances(0), NumInstances * sizeof(VkAccelerationStructureInstanceKHR), 0 ) : 0;
 	UBOOL SceneSame = !TraceRebuild && !Builds.Num() && SceneBuilt==NumInstances && SceneBuiltCrc==SceneCrc;
