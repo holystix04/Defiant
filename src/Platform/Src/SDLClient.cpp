@@ -277,15 +277,15 @@ UBOOL UWindowsClient::Exec( const TCHAR* Cmd, FOutputDevice& Ar )
 	{
 		// What Monitor N is: its name, size and place on the desktop.
 		SDL_DisplayID Display = DisplayOfMonitor( appAtoi(Cmd) );
-		TCHAR Name[256];
-		appFromUtf8( SDL_GetDisplayName(Display) ? SDL_GetDisplayName(Display) : "", Name, ARRAY_COUNT(Name) );
-		if( appStrlen(Name)>40 )
-			appStrcpy( Name + 37, TEXT("...") );
+		TCHAR MonitorName[256];
+		appFromUtf8( SDL_GetDisplayName(Display) ? SDL_GetDisplayName(Display) : "", MonitorName, ARRAY_COUNT(MonitorName) );
+		if( appStrlen(MonitorName)>40 )
+			appStrcpy( MonitorName + 37, TEXT("...") );
 		SDL_Rect Bounds = { 0, 0, 0, 0 };
 		SDL_GetDisplayBounds( Display, &Bounds );
 		const SDL_DisplayMode* Mode = SDL_GetDesktopDisplayMode( Display );
 		FLOAT Density = Mode && Mode->pixel_density>0.f ? Mode->pixel_density : 1.f;
-		Ar.Logf( TEXT("%s, %ix%i at %i,%i"), Name, Mode ? appRound(Mode->w*Density) : Bounds.w, Mode ? appRound(Mode->h*Density) : Bounds.h, Bounds.x, Bounds.y );
+		Ar.Logf( TEXT("%s, %ix%i at %i,%i"), MonitorName, Mode ? appRound(Mode->w*Density) : Bounds.w, Mode ? appRound(Mode->h*Density) : Bounds.h, Bounds.x, Bounds.y );
 		return 1;
 	}
 	return UClient::Exec( Cmd, Ar );

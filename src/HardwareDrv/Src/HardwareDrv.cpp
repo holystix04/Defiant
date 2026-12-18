@@ -401,7 +401,7 @@ UBOOL UHardwareRenderDevice::Exec( const TCHAR* Cmd, FOutputDevice& Ar )
 	else if( ParseCommand(&Cmd,TEXT("RTDEBUG")) )
 	{
 		// What ray-traced shadows (PLAN.md M78) see, over the frame.
-		static const TCHAR* Modes[] = { TEXT("OFF"), TEXT("SHADOW"), TEXT("LIGHTS"), TEXT("BVH"), TEXT("AO") };
+		static const TCHAR* Modes[] = { TEXT("OFF"), TEXT("SHADOW"), TEXT("LIGHTS"), TEXT("BVH"), TEXT("AO"), TEXT("RAYS") };
 		if( !RayTracing )
 		{
 			Ar.Log( TEXT("RTDEBUG: ray-traced shadows are off") );
@@ -415,7 +415,7 @@ UBOOL UHardwareRenderDevice::Exec( const TCHAR* Cmd, FOutputDevice& Ar )
 					Mode = i;
 			if( Mode==INDEX_NONE )
 			{
-				Ar.Log( TEXT("RTDEBUG: OFF; SHADOW for what the shadows take off the light maps; LIGHTS for how many lights a pixel traces; BVH for what the eye's rays hit; AO for the ambient occlusion alone") );
+				Ar.Log( TEXT("RTDEBUG: OFF; SHADOW for what the shadows take off the light maps; LIGHTS for how many lights a pixel traces; BVH for what the eye's rays hit; AO for the ambient occlusion alone; RAYS for how many rays a pixel traces") );
 				return 1;
 			}
 			TraceDebug = Mode;
@@ -492,8 +492,8 @@ void UHardwareRenderDevice::GetStats( TCHAR* Result )
 	appSprintf( Result, TEXT("surf=%03i poly=%03i tile=%03i batches=%03i uploads=%03i textures=%i"),
 		StatSurfs, StatPolys, StatTiles, StatBatches, StatUploads, Textures.Num() );
 	if( RayTracing )
-		appSprintf( Result + appStrlen(Result), TEXT(" traced: lights=%i meshes=%i meshtris=%i"),
-			Trace.Lights.Num(), Trace.Meshes.Num(), Trace.MeshGeometry.NumTris() );
+		appSprintf( Result + appStrlen(Result), TEXT(" traced: lights=%i meshes=%i meshtris=%i lightmaps=%i clear=%i"),
+			Trace.Lights.Num(), Trace.Meshes.Num(), Trace.MeshGeometry.NumTris(), Trace.Surfaces.Num(), Trace.ClearSurfaces );
 	unguard;
 }
 

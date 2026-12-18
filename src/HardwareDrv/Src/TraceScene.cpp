@@ -27,6 +27,13 @@
 	pixel by pixel where something stands in front of them, and how far the
 	color falls short of what all of them add up to.
 
+	Most rays would find nothing, and those aren't traced (PLAN.md M92). A
+	light whose light map has the Bsp's shadows in it loses light only to a
+	mover or a mesh. Once a frame's meshes are known, each light map drawn
+	in it is told which of its lights none of them can stand in the way of,
+	from a box round the surface as it was drawn and a box round each of
+	them (FindClearLights); the device's shader traces nothing to those.
+
 	With bounce light (PLAN.md M80), each zone's surfaces are lit once a
 	level, by the lights that stay put, to know how much light they reflect
 	on average. The shader gives back up to that much, times the setting's
@@ -290,6 +297,9 @@ void UHardwareRenderDevice::TakeTraceMover( AMover* Mover )
 			);
 		}
 	}
+	T->Bounds = FBox(0);
+	for( INT i=0; i<T->Geometry.Verts.Num(); i++ )
+		T->Bounds += T->Geometry.Verts(i);
 	unguard;
 }
 
@@ -354,6 +364,7 @@ void UHardwareRenderDevice::StartTraceFrame()
 	Trace.Lights.Empty( Trace.Lights.Num() );
 	Trace.LightIndex.Empty();
 	Trace.LightRooms.Empty( Trace.LightRooms.Num() );
+	Trace.Surfaces.Empty( Trace.Surfaces.Num() );
 	Trace.SurfTaken = 0;
 	Trace.ActorTaken = 0;
 	Trace.ActorData = 0;
@@ -381,12 +392,196 @@ void UHardwareRenderDevice::MakeTraceView( FSceneNode* Frame, FTraceView& V )
 }
 
 //
+// A thing that moves and stops light, this frame: a mover or a mesh, with a
+// box round it in the world.
+//
+struct FTraceBlocker
+{
+	FBox	Box;
+	AActor*	Actor;
+	INT		Mover;		// A mover's index in the scene's Movers; INDEX_NONE for a mesh.
+};
+
+// Further than anything in a level is from anything else.
+#define TRACE_ENDLESS	1.e9f
+
+//
+// Whether two boxes have a point in common.
+//
+static UBOOL BoxesMeet( const FBox& A, const FBox& B )
+{
+	return
+		A.Min.X<=B.Max.X && B.Min.X<=A.Max.X
+	&&	A.Min.Y<=B.Max.Y && B.Min.Y<=A.Max.Y
+	&&	A.Min.Z<=B.Max.Z && B.Min.Z<=A.Max.Z;
+}
+
+//
+// Whether something in the box Blocker could stand on the straight line
+// between a light at Light and a point in the box Surface that the light
+// reaches, Reach from it at most. (Endless: the light reaches as far as it
+// likes, and only the first of these is asked.) It could only if
+//   - it is in the box round the surface and the light, where every such
+//     line is; and
+//   - the surface comes into its shadow: the points beyond it from the
+//     light, each further from the light than the point of it in between,
+//     by no more than the light's reach over how near it comes to the
+//     light; so all within the box round it and it scaled up that much
+//     about the light.
+//
+static UBOOL CanShadow( const FBox& Blocker, const FVector& Light, FLOAT Reach, UBOOL Endless, const FBox& Surface )
+{
+	if( !BoxesMeet( Blocker, Surface + Light ) )
+		return 0;
+	if( Endless )
+		return 1;
+	FVector Nearest
+	(
+		Clamp( Light.X, Blocker.Min.X, Blocker.Max.X ),
+		Clamp( Light.Y, Blocker.Min.Y, Blocker.Max.Y ),
+		Clamp( Light.Z, Blocker.Min.Z, Blocker.Max.Z )
+	);
+	FLOAT Near = FDist( Nearest, Light );
+	if( Near>=Reach )
+		return 0;
+
+	// With the light in it, or as good as, its shadow is everywhere.
+	if( Near<=Reach*0.001f )
+		return 1;
+	FLOAT Scale = Reach/Near * 1.001f;
+	FBox Shadow( Light + (Blocker.Min - Light)*Scale, Light + (Blocker.Max - Light)*Scale );
+	Shadow += Blocker;
+	return BoxesMeet( Shadow, Surface );
+}
+
+//
+// The frame's meshes are known: each light map drawn with shadows in it is
+// told which of its lights with the Bsp's shadows in them (Baked) no mover
+// or mesh can stand in the way of, anywhere on the surface, so that the
+// device traces no ray to them (PLAN.md M92). Whatever is left out here is
+// only traced for nothing.
+//
+// A ray isn't quite the straight line between its pixel and its light: it
+// starts a little way off the pixel (FTraceSurface::StartOff, at most), and
+// with soft shadows ends up to TRACE_LIGHT_SIZE from the light's centre. No
+// point of it is further from the line than the greater of those, so the
+// boxes round the movers and meshes are grown by that much, and a little
+// more for how exactly the shader finds its pixel.
+//
+void UHardwareRenderDevice::FindClearLights()
+{
+	guard(UHardwareRenderDevice::FindClearLights);
+	Trace.ClearSurfaces = 0;
+	if( !Trace.Surfaces.Num() )
+		return;
+
+	// The movers that are shown, where they are, and the meshes.
+	TArray<FTraceBlocker> Blockers;
+	for( INT i=0; i<Trace.Movers.Num(); i++ )
+	{
+		const FTraceMover& T = Trace.Movers(i);
+		if( !T.Visible )
+			continue;
+
+		// One without a box could be anywhere: nothing is clear of it.
+		if( !T.Bounds.IsValid )
+			return;
+		FTraceBlocker* B = new(Blockers)FTraceBlocker;
+		B->Box	 = FBox(0);
+		B->Actor = T.Actor;
+		B->Mover = i;
+		for( INT c=0; c<8; c++ )
+		{
+			FVector P( T.Bounds.GetExtrema(c&1).X, T.Bounds.GetExtrema((c>>1)&1).Y, T.Bounds.GetExtrema((c>>2)&1).Z );
+			B->Box += FVector
+			(
+				T.ToWorld[0][0]*P.X + T.ToWorld[0][1]*P.Y + T.ToWorld[0][2]*P.Z + T.ToWorld[0][3],
+				T.ToWorld[1][0]*P.X + T.ToWorld[1][1]*P.Y + T.ToWorld[1][2]*P.Z + T.ToWorld[1][3],
+				T.ToWorld[2][0]*P.X + T.ToWorld[2][1]*P.Y + T.ToWorld[2][2]*P.Z + T.ToWorld[2][3]
+			);
+		}
+	}
+	for( INT i=0; i<Trace.Meshes.Num(); i++ )
+	{
+		const FTraceMesh& M = Trace.Meshes(i);
+		FTraceBlocker* B = new(Blockers)FTraceBlocker;
+		B->Box	 = FBox(0);
+		B->Actor = M.Actor;
+		B->Mover = INDEX_NONE;
+		for( INT j=0; j<M.NumVerts; j++ )
+			B->Box += Trace.MeshGeometry.Verts(M.FirstVert+j);
+	}
+
+	// Each light's own few: those near enough to be in its way at all,
+	// however much they are grown, found when a surface first asks.
+	const FLOAT LightSize	= RayTracedSoftShadows ? TRACE_LIGHT_SIZE : 0.f;
+	const FLOAT Spare		= 1.f;
+	const FLOAT MostGrown	= Max( TRACE_MAX_START_OFF, LightSize ) + Spare;
+	TArray<INT> First( Trace.Lights.Num() ), Count( Trace.Lights.Num() ), Near;
+	for( INT i=0; i<First.Num(); i++ )
+		First(i) = INDEX_NONE;
+
+	for( INT s=0; s<Trace.Surfaces.Num(); s++ )
+	{
+		FTraceSurface& S = Trace.Surfaces(s);
+		S.Clear = 0;
+		if( !S.Bounds.IsValid || S.StartOff>TRACE_MAX_START_OFF )
+			continue;
+		FLOAT Grown = Max( S.StartOff, LightSize ) + Spare;
+		for( INT k=0; k<S.NumLights; k++ )
+		{
+			INT iLight = S.Lights[k];
+			if( !S.Baked[k] || iLight<0 || iLight>=Trace.Lights.Num() )
+				continue;
+			const FTraceLight& L = Trace.Lights(iLight);
+
+			// How far it lights anything, as the shader's light model has
+			// it (SceneTrace.frag, Illumination), and a little more; a
+			// cylinder's light reaches up and down without end.
+			UBOOL Endless	= L.Effect==LE_Cylinder;
+			FLOAT Reach		= Max( L.Radius, 1.f ) * 1.001f + 0.1f;
+			FVector Extent( Reach, Reach, Endless ? TRACE_ENDLESS : Reach );
+			FBox Lit( L.Location - Extent, L.Location + Extent );
+			if( First(iLight)==INDEX_NONE )
+			{
+				First(iLight) = Near.Num();
+				for( INT j=0; j<Blockers.Num(); j++ )
+					if( Blockers(j).Actor!=L.Actor && BoxesMeet( Blockers(j).Box.ExpandBy(MostGrown), Lit ) )
+						Near.AddItem( j );
+				Count(iLight) = Near.Num() - First(iLight);
+			}
+
+			// Clear, if it doesn't reach the surface at all, or nothing
+			// can be in its way: not its own actor, which doesn't shadow
+			// it, nor the mover the surface is part of.
+			UBOOL Clear = 1;
+			if( BoxesMeet( S.Bounds, Lit ) )
+			{
+				for( INT j=0; j<Count(iLight) && Clear; j++ )
+				{
+					const FTraceBlocker& B = Blockers( Near(First(iLight)+j) );
+					if( B.Mover!=INDEX_NONE && B.Mover==S.Mover )
+						continue;
+					if( CanShadow( B.Box.ExpandBy(Grown), L.Location, Reach, Endless, S.Bounds ) )
+						Clear = 0;
+				}
+			}
+			if( Clear )
+				S.Clear |= 1u << k;
+		}
+		Trace.ClearSurfaces += S.NumLights>0 && S.Clear==(1u << S.NumLights) - 1u;
+	}
+	unguard;
+}
+
+//
 // The frame's scene is complete. The first of a level is logged, to show
 // what Render gave.
 //
 void UHardwareRenderDevice::EndTraceFrame()
 {
 	guard(UHardwareRenderDevice::EndTraceFrame);
+	FindClearLights();
 	if( Trace.Level && Trace.FrameTaken && !Trace.Reported )
 	{
 		INT Visible = 0;
@@ -498,6 +693,60 @@ void UHardwareRenderDevice::TraceSurface( FSceneNode* Frame, AActor* Owner, INT 
 }
 
 //
+// A box round wherever the pixels of a surface's polygons can be in the
+// world, as the device's shader finds them (SceneTrace.frag, PixelInWorld):
+// on the surface's plane, where the line from the eye through the pixel's
+// centre meets it. That centre can be up to TRACE_PIXEL_MARGIN pixels
+// outside the polygon, so the box has every corner of every polygon moved
+// that far each way across the view. FarZ is how far ahead of the eye the
+// furthest of them is.
+//
+// Returns 0, with no box, where that can't be said: where the plane is so
+// nearly edge-on to the eye that a pixel just outside the polygon is many
+// times further off than the polygon's corner, or never meets the plane.
+//
+static UBOOL SurfaceBounds( FSceneNode* Frame, const FSurfaceFacet& Facet, const FTraceView& View, FBox& Bounds, FLOAT& FarZ )
+{
+	Bounds	= FBox(0);
+	FarZ	= 0.f;
+	const FVector& N = Facet.MapCoords.ZAxis;
+	const FLOAT ProjZ = Frame->Proj.Z;
+	for( FSavedPoly* Poly=Facet.Polys; Poly; Poly=Poly->Next )
+	{
+		for( INT i=0; i<Poly->NumPts; i++ )
+		{
+			// The corner as the device draws it: across the view from its
+			// centre, in pixels, and one over how far ahead it is.
+			const FTransform& T = *Poly->Pts[i];
+			FLOAT X  = T.ScreenX - Frame->FX15;
+			FLOAT Y  = T.ScreenY - Frame->FY15;
+			FLOAT RZ = T.RZ * Frame->RProj.Z;
+
+			// On the plane, one over the distance ahead changes evenly
+			// across the view: from the corner's, by this much of it a
+			// pixel along X and along Y.
+			FLOAT Facing = N.X*X + N.Y*Y + N.Z*ProjZ;
+			if( !(RZ>0.f) || Abs(Facing)<=SMALL_NUMBER )
+				return 0;
+			for( INT c=0; c<4; c++ )
+			{
+				FLOAT DX	= (c&1) ? TRACE_PIXEL_MARGIN : -TRACE_PIXEL_MARGIN;
+				FLOAT DY	= (c&2) ? TRACE_PIXEL_MARGIN : -TRACE_PIXEL_MARGIN;
+				FLOAT Ratio	= 1.f + (N.X*DX + N.Y*DY) / Facing;
+				if( !(Ratio>=0.1f) )
+					return 0;
+				FLOAT Z = 1.f / (RZ * Ratio);
+				if( !(Z<TRACE_ENDLESS) )
+					return 0;
+				Bounds += View.Origin + View.XAxis * ((X+DX) * Z / ProjZ) + View.YAxis * ((Y+DY) * Z / ProjZ) + View.ZAxis * Z;
+				FarZ = Max( FarZ, Z );
+			}
+		}
+	}
+	return Bounds.IsValid;
+}
+
+//
 // The shadows on a surface's light map: what the device's shader needs for
 // them, from the lights Render gave for it, or 0 if it has none to trace.
 // The strongest lights on its plane are kept: those that reach it, as
@@ -555,8 +804,24 @@ QWORD UHardwareRenderDevice::TraceSurfaceShadows( FSceneNode* Frame, FSurfaceInf
 	}
 	S.Bounce = ZoneBounce( Trace.SurfZone, FPlane(1,1,1,1) );
 
+	// Where its pixels are, for FindClearLights, if any of its lights could
+	// be clear: how far ahead the furthest is says how far off the surface
+	// the shader starts its rays (SceneTrace.frag, Shadowed).
+	S.Bounds	= FBox(0);
+	S.StartOff	= 0.f;
+	S.Clear		= 0;
+	UBOOL AnyBaked = 0;
+	for( INT i=0; i<S.NumLights; i++ )
+		AnyBaked |= S.Baked[i];
+	FLOAT FarZ;
+	if( AnyBaked && SurfaceBounds( Frame, Facet, S.View, S.Bounds, FarZ ) )
+		S.StartOff = 0.5f + FarZ * (1.f/2048.f);
+
 	// Without lights to trace, ambient occlusion (PLAN.md M79) still wants it.
-	return S.NumLights || RayTracedAO ? TraceSurfaceData( S ) : 0;
+	QWORD Data = S.NumLights || RayTracedAO ? TraceSurfaceData( S ) : 0;
+	if( Data )
+		Trace.Surfaces.AddItem( S );
+	return Data;
 	unguard;
 }
 

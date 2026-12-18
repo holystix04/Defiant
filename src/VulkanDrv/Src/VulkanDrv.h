@@ -183,6 +183,7 @@ class UVulkanRenderDevice : public UHardwareRenderDevice
 	struct FVulkanTraceLight* TraceLights;
 	VkDeviceAddress		TraceLightsAddress;
 	struct FVulkanTraceFrame* TraceFrameRecord;	// What the frame's records share, in its memory, written with its top level.
+	TArray<void*>		TraceSurfaceRecords;	// The frame's light maps' records (FVulkanTraceSurface), in its memory, as Trace.Surfaces has them.
 	VkDeviceAddress		TraceFrameAddress;
 
 	// Constructors.
@@ -242,6 +243,7 @@ class UVulkanRenderDevice : public UHardwareRenderDevice
 	void GrowSceneAccel( INT Wanted );
 	void StartTraceDraws();
 	void WriteTraceLights();
+	void WriteClearLights();
 	void CreateAccel( VkAccelerationStructureTypeKHR Type, VkDeviceSize Size, FVulkanAccel& Accel );
 	void DestroyAccel( FVulkanAccel& Accel );
 	void ReleaseMeshAccels( UBOOL All );

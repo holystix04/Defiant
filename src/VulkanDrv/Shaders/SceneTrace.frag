@@ -51,6 +51,20 @@
 // were made as if they weren't there, and lamps that stay put stand in
 // masked fittings that would throw bars of shadow all round them.
 //
+// A ray that can't change the pixel isn't traced (PLAN.md M92):
+//   - nothing is traced where the light map, or the mesh, is black, since
+//     nothing comes off nothing and nothing darkens it; with soft shadows
+//     or ambient occlusion, whose pixels share their rays across each 2x2
+//     block, where the whole block is;
+//   - the device marks the lights of a light map that no mover or mesh can
+//     stand in the way of this frame (Clear), and their rays against those
+//     aren't traced; a light map whose lights are all like that traces
+//     none (Traced);
+//   - whether the Bsp stands in the way of a light with shadow bits only
+//     says how much light the map should have, which only counts where
+//     something is taken off it: that ray is traced once a mover or a mesh
+//     is found in the light's way, or in another light's.
+//
 
 #include "Scene.glsl"
 #include "TraceMask.glsl"
@@ -100,9 +114,12 @@ layout(buffer_reference, std430, buffer_reference_align=16) readonly buffer FTra
 	uint			FrameLights;	// How many Lights has.
 	FTraceFrame		Frame;		// The frame's tables.
 	uint			Masked;		// It is masked: its rays start towards the light.
-	uint			Light[];	// Each light's index in Lights, and Baked.
+	uint			Traced;		// How many of its lights a ray could take from it: with none, nothing is traced.
+	uint			Light[];	// Each light's index in Lights, with Baked and Clear.
 };
-const uint Baked = 0x80000000u;
+const uint Baked		= 0x80000000u;	// The light map has the Bsp's shadows in this light.
+const uint Clear		= 0x40000000u;	// A Baked light that no mover or mesh can stand in the way of, anywhere on the surface, this frame.
+const uint LightIndex	= 0x3fffffffu;
 
 // The most lights a surface has (HardwareDrv.h, TRACE_SURFACE_LIGHTS).
 const uint MaxSurfaceLights = 16u;
@@ -132,6 +149,8 @@ const uint MaxActorLights = 4u;
 const uint DebugShadow	= 1u;
 const uint DebugLights	= 2u;
 const uint DebugAO		= 4u;
+const uint DebugRays	= 5u;
+const float RaysStep	= 4.0;	// How much brighter, in 255, each ray makes RTDEBUG RAYS' pixel.
 
 // Soft shadows and ambient occlusion (PLAN.md M79).
 const uint	SoftSamples	= 4u;		// Rays a pixel traces to each light's sphere.
@@ -161,6 +180,9 @@ const float Pi				= 3.14159265;
 bool TraceDebugShown = false;
 vec3 TraceDebugColor = vec3( 0.0 );
 
+// How many rays the pixel has traced, for RTDEBUG RAYS.
+int TraceRays = 0;
+
 //
 // UnLight.cpp's sine and cosine tables (FGlobalMath), by their index: 65536
 // to a turn.
@@ -189,6 +211,16 @@ float CMod( float X, float Y )
 //
 float Animated( uint Effect, vec3 V, float SizeSq, float Phase )
 {
+	// Most lights have none, and need no angles.
+	if
+	(	Effect!=LE_Searchlight
+	&&	Effect!=LE_Rotor
+	&&	Effect!=LE_SlowWave
+	&&	Effect!=LE_FastWave
+	&&	Effect!=LE_Shock
+	&&	Effect!=LE_Disco
+	&&	Effect!=LE_Interference )
+		return 1.0;
 	float FlatSq = V.x*V.x + V.y*V.y;
 
 	// UnLight.cpp's appAtan2(X, Y); nothing at the light's own place.
@@ -320,6 +352,7 @@ bool Blocked( FTraceFrame Frame, vec3 Start, vec3 Dir, float Far, uint Mask, uin
 	uint Flags = gl_RayFlagsTerminateOnFirstHitEXT | (Filter ? gl_RayFlagsNoOpaqueEXT : gl_RayFlagsNoneEXT);
 	rayQueryEXT Query;
 	rayQueryInitializeEXT( Query, Scene, Flags, Mask, Start, 0.0, Dir, Far );
+	TraceRays++;
 	while( rayQueryProceedEXT(Query) )
 	{
 		uint Hit = rayQueryGetIntersectionInstanceCustomIndexEXT( Query, false );
@@ -348,6 +381,7 @@ float Nearest( FTraceFrame Frame, vec3 Start, vec3 Dir, float Far, uint Ignore )
 	uint Flags = Ignore!=NoInstance ? gl_RayFlagsNoOpaqueEXT : gl_RayFlagsNoneEXT;
 	rayQueryEXT Query;
 	rayQueryInitializeEXT( Query, Scene, Flags, MaskAll, Start, 0.0, Dir, Far );
+	TraceRays++;
 	while( rayQueryProceedEXT(Query) )
 	{
 		if( rayQueryGetIntersectionInstanceCustomIndexEXT(Query, false)==Ignore )
@@ -401,6 +435,32 @@ vec3 QuadMean( vec3 Value )
 	vec3 Row = (int( gl_FragCoord.x ) & 1)==0 ? Value + DX : Value - DX;
 	vec3 DY	 = dFdyFine( Row ) * 0.5;
 	return (int( gl_FragCoord.y ) & 1)==0 ? Row + DY : Row - DY;
+}
+
+//
+// Whether Here holds at any pixel of the pixel's 2x2 block, which every
+// pixel of the block must ask together, as for QuadMean: the mean of ones
+// and noughts is exact, so all four get the same answer.
+//
+bool QuadAny( bool Here )
+{
+	return QuadMean( vec3(Here ? 1.0 : 0.0) ).x>0.0;
+}
+
+//
+// Whether the pixel, lit with Light before any shadow, needs rays at all.
+// It doesn't where it is black: nothing comes off nothing, and nothing
+// darkens it. Where pixels share their rays across each 2x2 block (soft
+// shadows, ambient occlusion), a black pixel still traces for the others,
+// unless the whole block is black. RTDEBUG's view of the occlusion shows
+// it everywhere.
+//
+bool NeedsRays( vec3 Light, uint Debug )
+{
+	bool Lit = any(greaterThan( Light, vec3(0.0) ));
+	if( (C.Flags & (SCENE_AO|SCENE_SoftShadows))!=0u )
+		Lit = QuadAny( Lit );
+	return Lit || Debug==DebugAO;
 }
 
 //
@@ -466,11 +526,12 @@ float Occlusion( FTraceFrame Frame, vec3 P, vec3 N, float Off, uint Ignore )
 
 //
 // What the light at a pixel is scaled by for the ambient occlusion, from
-// the pixel's own and its 2x2 block's: 1 where nothing is near.
+// the pixel's own and its 2x2 block's: 1 where nothing is near. Without
+// Rays, the block is black and nothing is traced for it (NeedsRays).
 //
-float AOScale( FTraceFrame Frame, vec3 P, vec3 N, float Off, uint Ignore, uint Debug )
+float AOScale( FTraceFrame Frame, vec3 P, vec3 N, float Off, uint Ignore, uint Debug, bool Rays )
 {
-	float Hidden = QuadMean( vec3(Occlusion( Frame, P, N, Off, Ignore )) ).x;
+	float Hidden = QuadMean( vec3(Rays ? Occlusion( Frame, P, N, Off, Ignore ) : 0.0) ).x;
 	float Scale	 = 1.0 - AOStrength * clamp( Hidden, 0.0, 1.0 );
 	if( Debug==DebugAO )
 	{
@@ -494,7 +555,9 @@ vec3 PixelInWorld( vec4 Origin, vec4 XAxis, vec4 YAxis, vec4 ZAxis, out float Z 
 
 //
 // RTDEBUG's views: what was lit, Before, with what the shadows took off it
-// in red, or how many lights were traced, from none (grey) to four (red).
+// in red, or how many lights were traced, from none (grey) to four (red),
+// or how many rays, from none (black), each a step of grey (RaysStep in
+// 255) brighter.
 //
 void ShowTraceDebug( uint Debug, vec3 Before, vec3 After, int Traced )
 {
@@ -517,6 +580,11 @@ void ShowTraceDebug( uint Debug, vec3 Before, vec3 After, int Traced )
 			vec3( 1.0, 0.2, 0.2 )
 		);
 		TraceDebugColor = Counts[clamp(Traced, 0, 4)] * (0.4 + 0.6 * min(dot(Before, Luma), 1.0));
+		TraceDebugShown = true;
+	}
+	else if( Debug==DebugRays )
+	{
+		TraceDebugColor = vec3( float(TraceRays) * (RaysStep/255.0) );
 		TraceDebugShown = true;
 	}
 }
@@ -542,78 +610,140 @@ vec3 Shadowed( vec3 LightMap )
 	vec3 N = Surf.Normal.xyz;
 
 	// The four strongest lights here, and what all of them together should
-	// have put in the light map.
+	// have put in the light map. Of each of the four: whether the Bsp hides
+	// it, so that the light map has none of it, and whether that hasn't
+	// been asked yet, with the ray that asks.
 	vec3 Expected = vec3( 0.0 );
+	vec3 Taken	= vec3( 0.0 );
 	vec3 Strong[4];
 	uint Which[4];
 	float Power[4];
+	bool Walled[4];
+	bool Unasked[4];
+	vec3 WallStart[4];
+	vec3 WallDir[4];
+	float WallFar[4];
 	for( int k=0; k<4; k++ )
 	{
-		Strong[k]	= vec3( 0.0 );
-		Which[k]	= 0u;
-		Power[k]	= 0.0;
-	}
-	for( uint i=0u; i<NumLights; i++ )
-	{
-		uint Entry	= (Surf.Light[i] & Baked) | min( Surf.Light[i] & ~Baked, LastLight );
-		vec3 Light	= Share( Lights.Light[Entry & ~Baked], P, N, (Entry & Baked)!=0u );
-		float Pw	= max( Light.r, max(Light.g, Light.b) );
-		Expected	+= Light;
-		if( Pw<=Power[3] )
-			continue;
-		int k = 3;
-		for( ; k>0 && Power[k-1]<Pw; k-- )
-		{
-			Strong[k]	= Strong[k-1];
-			Which[k]	= Which[k-1];
-			Power[k]	= Power[k-1];
-		}
-		Strong[k]	= Light;
-		Which[k]	= Entry;
-		Power[k]	= Pw;
+		Strong[k]	 = vec3( 0.0 );
+		Which[k]	 = 0u;
+		Power[k]	 = 0.0;
+		Walled[k]	 = false;
+		Unasked[k]	 = false;
+		WallStart[k] = vec3( 0.0 );
+		WallDir[k]	 = vec3( 0.0, 0.0, 1.0 );
+		WallFar[k]	 = 0.0;
 	}
 
-	// A ray to each, from just off the surface on the eye's side (further
-	// off further away, where the depth is coarser) to just short of the
-	// light. What blocks it takes the light's share. A masked surface is a
-	// sheet lit from both sides, as UnLight.cpp lights every surface: its
-	// rays start a little way towards the light, so that it doesn't stand
-	// in the way of a light behind it itself.
+	// The rays start just off the surface on the eye's side (further off
+	// further away, where the depth is coarser).
 	float Off	= 0.5 + Z * (1.0/2048.0);
 	vec3 Out	= dot( N, Surf.Origin.xyz - P )<0.0 ? -N : N;
-	vec3 Taken	= vec3( 0.0 );
 	int Traced	= 0;
 	bool Soft	= (C.Flags & SCENE_SoftShadows)!=0u;
-	for( int k=0; k<4; k++ )
-	{
-		if( Power[k]<=0.0 )
-			break;
-		FTraceLight L	= Lights.Light[Which[k] & ~Baked];
-		bool IsBaked	= (Which[k] & Baked)!=0u;
-		vec3 Start		= P + Out * Off;
-		vec3 FromP		= L.Location.xyz - P;
-		if( Surf.Masked!=0u && dot(FromP, FromP)>1.0 )
-			Start = P + FromP * (inversesqrt( dot(FromP, FromP) ) * Off);
-		vec3 ToLight	= L.Location.xyz - Start;
-		float Dist		= length( ToLight );
-		if( Dist<=2.0 )
-			continue;
-		vec3 Dir	= ToLight / Dist;
-		float Far	= Dist - 1.0;
-		Traced++;
-		uint Mask = IsBaked ? MaskMover|MaskMesh : LightMask( L );
 
-		// Whether the light map has the light at all goes by its centre,
-		// as the shadow bits were made.
-		if( IsBaked && Blocked( Frame, Start, Dir, Far, MaskWorld, NoInstance, NoInstance ) )
-			Expected -= Strong[k];
-		else if( Soft )
-			Taken += Strong[k] * SoftBlocked( Frame, P, Out, Off, Surf.Masked!=0u, L, Mask, Surf.Ignore, PixelNoise(float(k)) );
-		else if( Blocked( Frame, Start, Dir, Far, Mask, L.Ignore, Surf.Ignore ) )
-			Taken += Strong[k];
+	// Nothing is traced where no ray could change the pixel: on a light map
+	// none of whose lights can lose anything this frame, and where it is
+	// black.
+	bool Rays = NeedsRays( LightMap, Surf.Debug );
+	if( Surf.Traced!=0u && Rays )
+	{
+		for( uint i=0u; i<NumLights; i++ )
+		{
+			uint Entry	= (Surf.Light[i] & ~LightIndex) | min( Surf.Light[i] & LightIndex, LastLight );
+			vec3 Light	= Share( Lights.Light[Entry & LightIndex], P, N, (Entry & Baked)!=0u );
+			float Pw	= max( Light.r, max(Light.g, Light.b) );
+			Expected	+= Light;
+			if( Pw<=Power[3] )
+				continue;
+			int k = 3;
+			for( ; k>0 && Power[k-1]<Pw; k-- )
+			{
+				Strong[k]	= Strong[k-1];
+				Which[k]	= Which[k-1];
+				Power[k]	= Power[k-1];
+			}
+			Strong[k]	= Light;
+			Which[k]	= Entry;
+			Power[k]	= Pw;
+		}
+
+		// A ray to each, to just short of the light. What blocks it takes
+		// the light's share. A masked surface is a sheet lit from both
+		// sides, as UnLight.cpp lights every surface: its rays start a
+		// little way towards the light, so that it doesn't stand in the way
+		// of a light behind it itself.
+		for( int k=0; k<4; k++ )
+		{
+			if( Power[k]<=0.0 )
+				break;
+			FTraceLight L	= Lights.Light[Which[k] & LightIndex];
+			bool IsBaked	= (Which[k] & Baked)!=0u;
+			bool IsClear	= (Which[k] & (Baked|Clear))==(Baked|Clear);
+			vec3 Start		= P + Out * Off;
+			vec3 FromP		= L.Location.xyz - P;
+			if( Surf.Masked!=0u && dot(FromP, FromP)>1.0 )
+				Start = P + FromP * (inversesqrt( dot(FromP, FromP) ) * Off);
+			vec3 ToLight	= L.Location.xyz - Start;
+			float Dist		= length( ToLight );
+			if( Dist<=2.0 )
+				continue;
+			vec3 Dir	= ToLight / Dist;
+			float Far	= Dist - 1.0;
+
+			// How much of it something hides: a mover or a mesh, if the
+			// light map has the Bsp's shadows in this light, and else
+			// anything. Nothing does where the device found nothing that
+			// could.
+			float Hidden = 0.0;
+			if( !IsClear )
+			{
+				uint Mask = IsBaked ? MaskMover|MaskMesh : LightMask( L );
+				Traced++;
+				if( Soft )
+					Hidden = SoftBlocked( Frame, P, Out, Off, Surf.Masked!=0u, L, Mask, Surf.Ignore, PixelNoise(float(k)) );
+				else if( Blocked( Frame, Start, Dir, Far, Mask, L.Ignore, Surf.Ignore ) )
+					Hidden = 1.0;
+			}
+
+			// Whether the light map has the light at all goes by its centre,
+			// as the shadow bits were made. Where it hasn't, nothing of it
+			// is taken; and where nothing is hidden, that only matters if
+			// another light is taken from, which is known later.
+			if( IsBaked )
+			{
+				WallStart[k]	= Start;
+				WallDir[k]		= Dir;
+				WallFar[k]		= Far;
+				if( !(Hidden>0.0) )
+					Unasked[k] = true;
+				else if( Blocked( Frame, Start, Dir, Far, MaskWorld, NoInstance, NoInstance ) )
+				{
+					Walled[k] = true;
+					continue;
+				}
+			}
+			if( Soft )
+				Taken += Strong[k] * Hidden;
+			else if( Hidden>0.0 )
+				Taken += Strong[k];
+		}
 	}
 	if( Soft )
 		Taken = QuadMean( Taken );
+
+	// What the light map should have counts only where something is taken:
+	// there, the lights that the Bsp hides, which it hasn't, are found and
+	// left out of it.
+	if( any(greaterThan( Taken, vec3(0.0) )) )
+	{
+		for( int k=0; k<4; k++ )
+			if( Unasked[k] && Blocked( Frame, WallStart[k], WallDir[k], WallFar[k], MaskWorld, NoInstance, NoInstance ) )
+				Walled[k] = true;
+	}
+	for( int k=0; k<4; k++ )
+		if( Walled[k] )
+			Expected -= Strong[k];
 
 	// Where the light map has less than its lights should give it, as where
 	// they add up past what a channel holds (Merge stops each at 127, or at
@@ -627,7 +757,7 @@ vec3 Shadowed( vec3 LightMap )
 	// surfaces reflect, but never more than was taken.
 	Result += min( LightMap - Result, Surf.Bounce.rgb );
 	if( (C.Flags & SCENE_AO)!=0u )
-		Result *= AOScale( Frame, P, Out, Off, NoInstance, Surf.Debug );
+		Result *= AOScale( Frame, P, Out, Off, NoInstance, Surf.Debug, Rays );
 	ShowTraceDebug( Surf.Debug, LightMap, Result, Traced );
 	return Result;
 }
@@ -671,6 +801,11 @@ vec3 MeshShadowed( vec3 Lit, vec4 Shares, vec4 ShortGone )
 	int Traced	= 0;
 	float Off	= 0.5 + Z * (1.0/2048.0);
 	bool Soft	= (C.Flags & SCENE_SoftShadows)!=0u;
+
+	// Nothing is traced where the mesh is black.
+	bool Rays = NeedsRays( Lit, Mesh.Debug );
+	if( !Rays )
+		NumLights = 0u;
 	for( uint k=0u; k<NumLights; k++ )
 	{
 		float Share = Shares[k];
@@ -708,7 +843,7 @@ vec3 MeshShadowed( vec3 Lit, vec4 Shares, vec4 ShortGone )
 	vec3 Had = clamp( Seen - Shortfall, vec3(0.0), Lit - Result );
 	Result += min( Had, Mesh.Bounce.rgb );
 	if( (C.Flags & SCENE_AO)!=0u )
-		Result *= AOScale( Frame, P, N, Off, Mesh.Ignore, Mesh.Debug );
+		Result *= AOScale( Frame, P, N, Off, Mesh.Ignore, Mesh.Debug, Rays );
 	ShowTraceDebug( Mesh.Debug, Lit, Result, Traced );
 	return Result;
 }
