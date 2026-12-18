@@ -58,15 +58,12 @@ static const TCHAR* GBenchmarkMaps[] =
 // that set it, with semicolons between (after the options are put back as
 // they start), and its twin, the mode whose picture it should draw, if any.
 //   -everyray is ray tracing as it was before M91 and M93: the rays that
-//    can't change a pixel are traced as well, by the shader as it was
-//    compiled then, and a frame isn't recorded until the one before is
-//    drawn;
+//    can't change a pixel are traced as well, and a frame isn't recorded
+//    until the one before is drawn;
 //   -oneframe has only that last (M93);
 //   -alltraced draws every light map with the shader that traces, where
 //    the others draw those with nothing to trace with the one that
 //    doesn't (M93);
-//   -eachquery traces with the shader as it was compiled before M93, with
-//    a ray query for every place that traces;
 //   -norays traces none: what the shaders cost without them;
 //   -nolights looks at no light either, on every light map: what the
 //    shader that traces costs a pixel before its first light;
@@ -83,28 +80,26 @@ static const FBenchmarkMode GBenchmarkModes[] =
 {
 	{ TEXT("off"),				TEXT("RTMODE OFF"),									NULL						},
 	{ TEXT("off-oneframe"),		TEXT("RTOPT ONEFRAME 1;RTMODE OFF"),				NULL						},
-	{ TEXT("shadows-everyray"),	TEXT("RTOPT ONEFRAME 1;RTOPT EACHQUERY 1;RTMODE SHADOWS EVERYRAY"),	NULL						},
+	{ TEXT("shadows-everyray"),	TEXT("RTOPT ONEFRAME 1;RTMODE SHADOWS EVERYRAY"),	NULL						},
 	{ TEXT("shadows-oneframe"),	TEXT("RTOPT ONEFRAME 1;RTMODE SHADOWS"),			TEXT("shadows-everyray")	},
 	{ TEXT("shadows-alltraced"),TEXT("RTOPT ALLTRACED 1;RTMODE SHADOWS"),			TEXT("shadows-everyray")	},
-	{ TEXT("shadows-eachquery"),TEXT("RTOPT EACHQUERY 1;RTMODE SHADOWS"),			TEXT("shadows-everyray")	},
 	{ TEXT("shadows"),			TEXT("RTMODE SHADOWS"),								TEXT("shadows-everyray")	},
 	{ TEXT("shadows-norays"),	TEXT("RTMODE SHADOWS NORAYS"),						NULL						},
 	{ TEXT("shadows-nolights"),	TEXT("RTOPT ALLTRACED 1;RTMODE SHADOWS NOLIGHTS"),	NULL						},
-	{ TEXT("soft-everyray"),	TEXT("RTOPT ONEFRAME 1;RTOPT EACHQUERY 1;RTMODE SOFT EVERYRAY"),		NULL						},
+	{ TEXT("soft-everyray"),	TEXT("RTOPT ONEFRAME 1;RTMODE SOFT EVERYRAY"),		NULL						},
 	{ TEXT("soft-oneframe"),	TEXT("RTOPT ONEFRAME 1;RTMODE SOFT"),				TEXT("soft-everyray")		},
 	{ TEXT("soft-alltraced"),	TEXT("RTOPT ALLTRACED 1;RTMODE SOFT"),				TEXT("soft-everyray")		},
 	{ TEXT("soft"),				TEXT("RTMODE SOFT"),								TEXT("soft-everyray")		},
-	{ TEXT("ao-everyray"),		TEXT("RTOPT ONEFRAME 1;RTOPT EACHQUERY 1;RTMODE AO EVERYRAY"),		NULL						},
+	{ TEXT("ao-everyray"),		TEXT("RTOPT ONEFRAME 1;RTMODE AO EVERYRAY"),		NULL						},
 	{ TEXT("ao-oneframe"),		TEXT("RTOPT ONEFRAME 1;RTMODE AO"),					TEXT("ao-everyray")			},
 	{ TEXT("ao"),				TEXT("RTMODE AO"),									TEXT("ao-everyray")			},
-	{ TEXT("full-everyray"),	TEXT("RTOPT ONEFRAME 1;RTOPT EACHQUERY 1;RTMODE FULL EVERYRAY"),		NULL						},
+	{ TEXT("full-everyray"),	TEXT("RTOPT ONEFRAME 1;RTMODE FULL EVERYRAY"),		NULL						},
 	{ TEXT("full-oneframe"),	TEXT("RTOPT ONEFRAME 1;RTMODE FULL"),				TEXT("full-everyray")		},
-	{ TEXT("full-eachquery"),	TEXT("RTOPT EACHQUERY 1;RTMODE FULL"),				TEXT("full-everyray")		},
 	{ TEXT("full"),				TEXT("RTMODE FULL"),								TEXT("full-everyray")		},
 	{ TEXT("full-norays"),		TEXT("RTMODE FULL NORAYS"),							NULL						},
 	{ TEXT("full-rebuild"),		TEXT("RTOPT REBUILD 1;RTMODE FULL"),				TEXT("full")				},
 };
-static const TCHAR* GBenchmarkReset = TEXT("RTOPT REBUILD 0;RTOPT ALLTRACED 0;RTOPT ONEFRAME 0;RTOPT EACHQUERY 0");
+static const TCHAR* GBenchmarkReset = TEXT("RTOPT REBUILD 0;RTOPT ALLTRACED 0;RTOPT ONEFRAME 0");
 
 // How long the run waits for a map, and how long a map is left to start.
 #define BENCH_TRAVEL_FRAMES	600

@@ -201,15 +201,6 @@ int TraceRays = 0;
 // DebugNoRays, for Blocked and Nearest.
 bool TraceNoRays = false;
 
-// The pixel's rays are traced one after another, each with this one query
-// (PLAN.md M93). Blocked and Nearest are compiled into every place that
-// calls them, and a query of its own in each was some fifteen in the
-// shader, which a pixel carries whether it traces or not. QUERY_EACH
-// compiles the shader as it was, for RTOPT EACHQUERY to measure against.
-#ifndef QUERY_EACH
-rayQueryEXT Query;
-#endif
-
 //
 // UnLight.cpp's sine and cosine tables (FGlobalMath), by their index: 65536
 // to a turn.
@@ -379,9 +370,7 @@ bool Blocked( FTraceFrame Frame, vec3 Start, vec3 Dir, float Far, uint Mask, uin
 		return false;
 	bool Filter = Ignore!=NoInstance || Also!=NoInstance;
 	uint Flags = gl_RayFlagsTerminateOnFirstHitEXT | (Filter ? gl_RayFlagsNoOpaqueEXT : gl_RayFlagsNoneEXT);
-#ifdef QUERY_EACH
 	rayQueryEXT Query;
-#endif
 	rayQueryInitializeEXT( Query, Scene, Flags, Mask, Start, 0.0, Dir, Far );
 	TraceRays++;
 	while( rayQueryProceedEXT(Query) )
@@ -412,9 +401,7 @@ float Nearest( FTraceFrame Frame, vec3 Start, vec3 Dir, float Far, uint Ignore )
 	if( TraceNoRays )
 		return Far;
 	uint Flags = Ignore!=NoInstance ? gl_RayFlagsNoOpaqueEXT : gl_RayFlagsNoneEXT;
-#ifdef QUERY_EACH
 	rayQueryEXT Query;
-#endif
 	rayQueryInitializeEXT( Query, Scene, Flags, MaskAll, Start, 0.0, Dir, Far );
 	TraceRays++;
 	while( rayQueryProceedEXT(Query) )

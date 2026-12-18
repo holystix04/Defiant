@@ -83,20 +83,10 @@ void main()
 		Kept = Kept || Shared;
 		if( (C.Flags & SCENE_Shadows)!=0u && Kept )
 		{
-#ifdef QUERY_EACH
 			if( (C.Flags & SCENE_Texture1)!=0u )
 				Texel1.rgb = Shadowed( Texel1.rgb );
 			else
 				Texel.rgb = Shadowed( Texel.rgb );
-#else
-			// (Called in one place, so that the shader has it once.)
-			bool Stage1 = (C.Flags & SCENE_Texture1)!=0u;
-			vec3 Traced = Shadowed( Stage1 ? Texel1.rgb : Texel.rgb );
-			if( Stage1 )
-				Texel1.rgb = Traced;
-			else
-				Texel.rgb = Traced;
-#endif
 		}
 		if( (C.Flags & SCENE_MeshShadows)!=0u && Kept )
 			Lit.rgb = MeshShadowed( Lit.rgb, TraceShares, TraceShort );

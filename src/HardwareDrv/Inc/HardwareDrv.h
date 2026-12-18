@@ -149,12 +149,6 @@ enum ESceneFlags
 // SmoothMaskedEdges: alpha to coverage (PLAN.md M87).
 #define PIPELINE_AlphaToCoverage	0x200
 
-// A pipeline key's bit, with PIPELINE_Traced, for the shader that traces
-// as it was compiled before M93, with a ray query of its own for every
-// place that traces: RTOPT EACHQUERY's, for measuring, and never one of the
-// keys a device makes ahead (PLAN.md M93).
-#define PIPELINE_TracedEach	0x400
-
 //
 // The scene shaders' constants (VulkanDrv's Scene.glsl, D3D12Drv's
 // Scene.hlsl).
@@ -616,7 +610,6 @@ public:
 	UBOOL			TraceRebuild;		// RTOPT REBUILD: every acceleration structure of a frame is built or refitted, changed or not, as before M93.
 	UBOOL			TraceAllTraced;		// RTOPT ALLTRACED: a light map with nothing to trace is drawn with the shader that traces all the same, as before M93.
 	UBOOL			TraceOneFrame;		// RTOPT ONEFRAME: a frame isn't recorded until the device has drawn the last one, as before M93.
-	UBOOL			TraceEachQuery;		// RTOPT EACHQUERY: the shader that traces has a ray query for every place that does, as before M93.
 	FLOAT			TraceBounce;		// RayTracedBounce as the settings have it, which RTMODE FULL puts back.
 	FLOAT			FrameGpuMs;			// How long the last finished frame's commands took the GPU, in milliseconds; less than 0 if the device can't say.
 	FLOAT			FrameBuildMs;		// How much of that went before its drawing: its uploads, and the acceleration structures' builds.

@@ -49,7 +49,6 @@
 // (cmake/vulkan.cmake).
 #include "SpvTraceDebugFrag.h"
 #include "SpvSceneTraceFrag.h"
-#include "SpvSceneTraceEachFrag.h"
 
 // Instances' masks, by which a ray leaves out a kind: shadow rays from
 // static lights to the Bsp test only movers and meshes, since the light
@@ -437,9 +436,8 @@ UBOOL UVulkanRenderDevice::CreateTracing()
 	SceneShortLogged	= 0;
 	if( !TraceSetLayout )
 		return 0;
-	SceneTraceFrag		= CreateShader( SpvSceneTraceFrag, sizeof(SpvSceneTraceFrag) );
-	SceneTraceEachFrag	= CreateShader( SpvSceneTraceEachFrag, sizeof(SpvSceneTraceEachFrag) );
-	if( !SceneTraceFrag || !SceneTraceEachFrag )
+	SceneTraceFrag = CreateShader( SpvSceneTraceFrag, sizeof(SpvSceneTraceFrag) );
+	if( !SceneTraceFrag )
 		return 0;
 
 	// The set.
@@ -552,8 +550,6 @@ void UVulkanRenderDevice::DestroyTracing()
 		vkDestroyShaderModule( Device, TraceDebugFrag, NULL );
 	if( SceneTraceFrag )
 		vkDestroyShaderModule( Device, SceneTraceFrag, NULL );
-	if( SceneTraceEachFrag )
-		vkDestroyShaderModule( Device, SceneTraceEachFrag, NULL );
 	if( TraceDebugLayout )
 		vkDestroyPipelineLayout( Device, TraceDebugLayout, NULL );
 	if( TracePool )
@@ -561,7 +557,6 @@ void UVulkanRenderDevice::DestroyTracing()
 	TraceDebugPipeline	= VK_NULL_HANDLE;
 	TraceDebugFrag		= VK_NULL_HANDLE;
 	SceneTraceFrag		= VK_NULL_HANDLE;
-	SceneTraceEachFrag	= VK_NULL_HANDLE;
 	TraceDebugLayout	= VK_NULL_HANDLE;
 	TracePool			= VK_NULL_HANDLE;
 	TraceSet			= VK_NULL_HANDLE;

@@ -1083,7 +1083,7 @@ VkPipeline UVulkanRenderDevice::GetScenePipeline( DWORD Key )
 	ShaderStages[0].module	= SceneVert;
 	ShaderStages[0].pName		= "main";
 	ShaderStages[1].stage		= VK_SHADER_STAGE_FRAGMENT_BIT;
-	ShaderStages[1].module	= (Key & PIPELINE_Traced) && SceneTraceFrag ? ((Key & PIPELINE_TracedEach) ? SceneTraceEachFrag : SceneTraceFrag) : SceneFrag;
+	ShaderStages[1].module	= (Key & PIPELINE_Traced) && SceneTraceFrag ? SceneTraceFrag : SceneFrag;
 	ShaderStages[1].pName		= "main";
 
 	VkVertexInputBindingDescription VertexBinding = { 0, sizeof(FHardwareVertex), VK_VERTEX_INPUT_RATE_VERTEX };
@@ -1172,8 +1172,7 @@ VkPipeline UVulkanRenderDevice::GetScenePipeline( DWORD Key )
 	if( !Check( vkCreateGraphicsPipelines(Device, PipelineCache, 1, &Info, NULL, &Pipeline), TEXT("vkCreateGraphicsPipelines") ) )
 		appErrorf( TEXT("Vulkan: can't make a pipeline") );
 	ScenePipelines.Set( Key, Pipeline );
-	if( !(Key & PIPELINE_TracedEach) )
-		NotePipeline( Key );
+	NotePipeline( Key );
 	return Pipeline;
 	unguard;
 }

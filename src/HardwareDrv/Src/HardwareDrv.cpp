@@ -132,7 +132,7 @@ UBOOL UHardwareRenderDevice::Init( UViewport* InViewport, INT NewX, INT NewY, IN
 	AlphaToCoverage = 0;
 	TraceMuted = 0;
 	TraceFlags = 0;
-	TraceRebuild = TraceAllTraced = TraceOneFrame = TraceEachQuery = 0;
+	TraceRebuild = TraceAllTraced = TraceOneFrame = 0;
 	FrameGpuMs = -1.f;
 	FrameBuildMs = FrameWaitMs = 0.f;
 
@@ -478,14 +478,12 @@ UBOOL UHardwareRenderDevice::Exec( const TCHAR* Cmd, FOutputDevice& Ar )
 			TraceAllTraced = appAtoi(Cmd)!=0;
 		else if( ParseCommand(&Cmd,TEXT("ONEFRAME")) )
 			TraceOneFrame = appAtoi(Cmd)!=0;
-		else if( ParseCommand(&Cmd,TEXT("EACHQUERY")) )
-			TraceEachQuery = appAtoi(Cmd)!=0;
 		else if( *Cmd )
 		{
-			Ar.Log( TEXT("RTOPT: REBUILD 1 builds every acceleration structure each frame, 0 only those that changed; ALLTRACED 1 draws every light map with the shader that traces, 0 those with nothing to trace with the one that doesn't; ONEFRAME 1 waits for the card to draw a frame before the next is recorded, 0 records it meanwhile; EACHQUERY 1 traces with the shader that has a ray query for every place that traces, 0 with the one that has one") );
+			Ar.Log( TEXT("RTOPT: REBUILD 1 builds every acceleration structure each frame, 0 only those that changed; ALLTRACED 1 draws every light map with the shader that traces, 0 those with nothing to trace with the one that doesn't; ONEFRAME 1 waits for the card to draw a frame before the next is recorded, 0 records it meanwhile") );
 			return 1;
 		}
-		Ar.Logf( TEXT("RTOPT REBUILD %i ALLTRACED %i ONEFRAME %i EACHQUERY %i"), TraceRebuild, TraceAllTraced, TraceOneFrame, TraceEachQuery );
+		Ar.Logf( TEXT("RTOPT REBUILD %i ALLTRACED %i ONEFRAME %i"), TraceRebuild, TraceAllTraced, TraceOneFrame );
 		return 1;
 	}
 	else if( ParseCommand(&Cmd,TEXT("RTDEBUG")) )

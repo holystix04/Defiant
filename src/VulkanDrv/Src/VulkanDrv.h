@@ -212,7 +212,6 @@ class UVulkanRenderDevice : public UHardwareRenderDevice
 	VkShaderModule		TraceDebugFrag;
 	VkPipeline			TraceDebugPipeline;
 	VkShaderModule		SceneTraceFrag;		// The scene's fragment shader for light maps with shadows.
-	VkShaderModule		SceneTraceEachFrag;	// The same with a ray query for every place that traces, for RTOPT EACHQUERY.
 
 	// The masked textures' masks, one after another, in a buffer kept while
 	// the level's masks stay the same (Trace.Serial and how many it has).
