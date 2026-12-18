@@ -16,8 +16,9 @@
 
 	Then the pictures. A mode that should draw what another draws (its
 	twin: the same mode with every ray traced, PLAN.md M91, or gone about
-	another way) is compared with it pixel for pixel, on frames taken turn
-	about: twin, mode, twin, mode. A paused level doesn't keep still: its
+	another way) is compared with it pixel for pixel, on four frames: the
+	twin's, two of the mode's, the twin's again, so that what flickers from
+	one frame to the next shows in both. A paused level doesn't keep still: its
 	textures go on, by the viewport's clock, which is held for these four
 	frames. What still changes by itself is left out: a pixel counts as
 	differing only where it is the same in the mode's two frames and in the
@@ -57,8 +58,8 @@ static const TCHAR* GBenchmarkMaps[] =
 // that set it, with semicolons between (after the options are put back as
 // they start), and its twin, the mode whose picture it should draw, if any.
 //   -everyray traces the rays that can't change a pixel as well (M91);
-//   -objfirst has a light's ray against movers and meshes always before
-//    the Bsp's, as M91 had it (M93);
+//   -wallfirst has a light's ray against the Bsp go first where the
+//    light map says the Bsp most likely hides the light (M93);
 //   -norays traces none: what the shaders cost without them;
 //   -hostmem keeps what the shaders read in the system's memory (M93);
 //   -rebuild builds every acceleration structure each frame, as when
@@ -75,18 +76,18 @@ static const FBenchmarkMode GBenchmarkModes[] =
 {
 	{ TEXT("off"),				TEXT("RTMODE OFF"),							NULL						},
 	{ TEXT("shadows-everyray"),	TEXT("RTMODE SHADOWS EVERYRAY"),			NULL						},
-	{ TEXT("shadows-objfirst"),	TEXT("RTMODE SHADOWS OBJECTFIRST"),			TEXT("shadows-everyray")	},
+	{ TEXT("shadows-wallfirst"),TEXT("RTMODE SHADOWS WALLFIRST"),			TEXT("shadows-everyray")	},
 	{ TEXT("shadows"),			TEXT("RTMODE SHADOWS"),						TEXT("shadows-everyray")	},
 	{ TEXT("shadows-norays"),	TEXT("RTMODE SHADOWS NORAYS"),				NULL						},
 	{ TEXT("shadows-hostmem"),	TEXT("RTOPT HOSTMEM 1;RTMODE SHADOWS"),		TEXT("shadows")				},
 	{ TEXT("shadows-rebuild"),	TEXT("RTOPT REBUILD 1;RTMODE SHADOWS"),		TEXT("shadows")				},
 	{ TEXT("soft-everyray"),	TEXT("RTMODE SOFT EVERYRAY"),				NULL						},
-	{ TEXT("soft-objfirst"),	TEXT("RTMODE SOFT OBJECTFIRST"),			TEXT("soft-everyray")		},
+	{ TEXT("soft-wallfirst"),	TEXT("RTMODE SOFT WALLFIRST"),			TEXT("soft-everyray")		},
 	{ TEXT("soft"),				TEXT("RTMODE SOFT"),						TEXT("soft-everyray")		},
 	{ TEXT("ao-everyray"),		TEXT("RTMODE AO EVERYRAY"),					NULL						},
 	{ TEXT("ao"),				TEXT("RTMODE AO"),							TEXT("ao-everyray")			},
 	{ TEXT("full-everyray"),	TEXT("RTMODE FULL EVERYRAY"),				NULL						},
-	{ TEXT("full-objfirst"),	TEXT("RTMODE FULL OBJECTFIRST"),			TEXT("full-everyray")		},
+	{ TEXT("full-wallfirst"),	TEXT("RTMODE FULL WALLFIRST"),			TEXT("full-everyray")		},
 	{ TEXT("full"),				TEXT("RTMODE FULL"),						TEXT("full-everyray")		},
 	{ TEXT("full-norays"),		TEXT("RTMODE FULL NORAYS"),					NULL						},
 	{ TEXT("full-hostmem"),		TEXT("RTOPT HOSTMEM 1;RTMODE FULL"),		TEXT("full")				},
@@ -496,11 +497,11 @@ void FBenchmark::EndFrame( UEngine* Engine, UViewport* Viewport, ULevel* Level )
 		}
 		else if( Picture>0 )
 		{
-			// With a twin: its frame, the mode's, its second, the mode's
-			// second. Without: the mode's two.
+			// With a twin: its frame, the mode's two, its second. Without:
+			// the mode's two.
 			UBOOL Twins	= Twin!=INDEX_NONE;
-			UBOOL Mine	= !Twins || (Picture & 1)==0;
-			INT Which	= Twins ? (Picture-1)/2 : Picture-1;
+			UBOOL Mine	= !Twins || Picture==2 || Picture==3;
+			INT Which	= Twins ? (Picture>2) : Picture-1;
 			TArray<FColor>& Pixels = Mine ? Own[Which] : Other[Which];
 			ShotX = Viewport->SizeX;
 			ShotY = Viewport->SizeY;
@@ -509,8 +510,8 @@ void FBenchmark::EndFrame( UEngine* Engine, UViewport* Viewport, ULevel* Level )
 			Viewport->RenDev->ReadPixels( &Pixels(0), 32 );
 			if( Picture<(Twins ? 4 : 2) )
 			{
-				if( Twins )
-					SetMode( Viewport, Mine ? Twin : Modes(iMode) );
+				if( Twins && Picture!=2 )
+					SetMode( Viewport, Picture==1 ? Modes(iMode) : Twin );
 			}
 			else
 			{

@@ -66,12 +66,12 @@
 //     is found in the light's way, or in another light's.
 //
 // Which of such a light's two rays goes first changes what is traced, not
-// what is drawn (PLAN.md M93). A ray that is stopped is over sooner than
-// one that reaches its light, and one stopped by the Bsp spares the rays
-// against movers and meshes, all of a soft shadow's. So where the light map
-// has less than half of what the light alone would give it, the Bsp most
-// likely hides the light, and its ray goes first; elsewhere the others',
-// which most often spare the Bsp's.
+// what is drawn. The other order is there to be measured (RTMODE's
+// WALLFIRST, PLAN.md M93): a ray that is stopped is over sooner than one
+// that reaches its light, and one stopped by the Bsp spares the rays
+// against movers and meshes, all of a soft shadow's. With it, where the
+// light map has less than half of what the light alone would give it, so
+// that the Bsp most likely hides the light, the Bsp's ray goes first.
 //
 
 #include "Scene.glsl"
@@ -164,11 +164,12 @@ const uint DebugRays	= 5u;
 const uint DebugView	 = 0xffu;
 const uint DebugEveryRay = 0x100u;
 
-// For measuring (RTMODE, PLAN.md M93): a light's ray against movers and
-// meshes always before the Bsp's, as M91 had it; and no ray traced at all,
-// each answering that nothing was in its way, which leaves what the shader
+// For measuring (RTMODE, PLAN.md M93): a light's ray against the Bsp
+// before its ray against movers and meshes, where the light map says the
+// Bsp most likely hides the light; and no ray traced at all, each
+// answering that nothing was in its way, which leaves what the shader
 // costs without them.
-const uint DebugObjectFirst	= 0x200u;
+const uint DebugWallFirst	= 0x200u;
 const uint DebugNoRays		= 0x400u;
 const float RaysStep	= 4.0;	// How much brighter, in 255, each ray makes RTDEBUG RAYS' pixel.
 
@@ -670,7 +671,7 @@ vec3 Shadowed( vec3 LightMap )
 	int Traced	= 0;
 	bool Soft	= (C.Flags & SCENE_SoftShadows)!=0u;
 	bool EveryRay = (Surf.Debug & DebugEveryRay)!=0u;
-	bool ObjectFirst = (Surf.Debug & DebugObjectFirst)!=0u;
+	bool Guess = (Surf.Debug & DebugWallFirst)!=0u;
 	TraceNoRays = (Surf.Debug & DebugNoRays)!=0u;
 
 	// Nothing is traced where no ray could change the pixel: on a light map
@@ -723,12 +724,12 @@ vec3 Shadowed( vec3 LightMap )
 			float Far	= Dist - 1.0;
 
 			// The Bsp's ray first, and the others where it doesn't hide the
-			// light: where the light map has too little for the light to be
-			// in it, which is where the Bsp most likely hides it; and with
-			// every ray traced, as before M91, everywhere.
+			// light: with every ray traced, as before M91; and, if asked
+			// to guess, where the light map has too little for the light to
+			// be in it, which is where the Bsp most likely hides it.
 			bool WallFirst = IsBaked &&
 			(	EveryRay
-			||	(!IsClear && !ObjectFirst && any(lessThan( LightMap * 2.0, Strong[k] ))) );
+			||	(!IsClear && Guess && any(lessThan( LightMap * 2.0, Strong[k] ))) );
 			if( WallFirst )
 			{
 				Traced++;

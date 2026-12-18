@@ -440,7 +440,7 @@ UBOOL UHardwareRenderDevice::Exec( const TCHAR* Cmd, FOutputDevice& Ar )
 					Mode = i;
 			if( Mode==INDEX_NONE )
 			{
-				Ar.Log( TEXT("RTMODE: OFF for no ray tracing; SHADOWS for hard shadows alone; SOFT for soft shadows; AO for hard shadows and ambient occlusion; FULL for soft shadows, ambient occlusion and bounce light; then, for measuring, EVERYRAY to trace the rays that can't change a pixel as well, OBJECTFIRST for a light's ray against movers and meshes always before the Bsp's, NORAYS for none at all") );
+				Ar.Log( TEXT("RTMODE: OFF for no ray tracing; SHADOWS for hard shadows alone; SOFT for soft shadows; AO for hard shadows and ambient occlusion; FULL for soft shadows, ambient occlusion and bounce light; then, for measuring, EVERYRAY to trace the rays that can't change a pixel as well, WALLFIRST for a light's ray against the Bsp first where the light map looks shadowed by it, NORAYS for none at all") );
 				return 1;
 			}
 			TraceMuted			 = Mode==0;
@@ -453,8 +453,8 @@ UBOOL UHardwareRenderDevice::Exec( const TCHAR* Cmd, FOutputDevice& Ar )
 				More = 0;
 				if( ParseCommand(&Cmd,TEXT("EVERYRAY")) )
 					TraceFlags |= TRACEDEBUG_EveryRay, More = 1;
-				if( ParseCommand(&Cmd,TEXT("OBJECTFIRST")) )
-					TraceFlags |= TRACEDEBUG_ObjectFirst, More = 1;
+				if( ParseCommand(&Cmd,TEXT("WALLFIRST")) )
+					TraceFlags |= TRACEDEBUG_WallFirst, More = 1;
 				if( ParseCommand(&Cmd,TEXT("NORAYS")) )
 					TraceFlags |= TRACEDEBUG_NoRays, More = 1;
 			}
@@ -462,7 +462,7 @@ UBOOL UHardwareRenderDevice::Exec( const TCHAR* Cmd, FOutputDevice& Ar )
 		Ar.Logf( TEXT("RTMODE %s%s%s%s"),
 			TraceMuted ? Modes[0] : RayTracedSoftShadows ? (RayTracedAO ? Modes[4] : Modes[2]) : RayTracedAO ? Modes[3] : Modes[1],
 			(TraceFlags & TRACEDEBUG_EveryRay) ? TEXT(" EVERYRAY") : TEXT(""),
-			(TraceFlags & TRACEDEBUG_ObjectFirst) ? TEXT(" OBJECTFIRST") : TEXT(""),
+			(TraceFlags & TRACEDEBUG_WallFirst) ? TEXT(" WALLFIRST") : TEXT(""),
 			(TraceFlags & TRACEDEBUG_NoRays) ? TEXT(" NORAYS") : TEXT("") );
 		return 1;
 	}

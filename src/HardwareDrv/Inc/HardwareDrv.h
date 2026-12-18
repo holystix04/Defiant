@@ -382,11 +382,12 @@ enum ETraceDebug
 
 // With the view, in what the shaders are told, for measuring (RTMODE,
 // PLAN.md M92, M93): EVERYRAY has them trace the rays that can't change a
-// pixel as well (M91); OBJECTFIRST, a light's ray against movers and meshes
-// always before the Bsp's, as M91 had it; NORAYS, no ray at all, each
-// answering that nothing was in its way.
+// pixel as well (M91); WALLFIRST, a light's ray against the Bsp before its
+// ray against movers and meshes where the light map says the Bsp most
+// likely hides the light; NORAYS, no ray at all, each answering that
+// nothing was in its way.
 #define TRACEDEBUG_EveryRay		0x100
-#define TRACEDEBUG_ObjectFirst	0x200
+#define TRACEDEBUG_WallFirst	0x200
 #define TRACEDEBUG_NoRays		0x400
 
 // The most lights a surface's shadows are traced from: the strongest of its
@@ -607,7 +608,7 @@ public:
 	FTraceScene		Trace;
 	BYTE			TraceDebug;			// ETraceDebug, from the RTDEBUG command.
 	UBOOL			TraceMuted;			// RTMODE OFF: nothing is traced, though the device could.
-	DWORD			TraceFlags;			// RTMODE's EVERYRAY, OBJECTFIRST and NORAYS, as TRACEDEBUG_ bits.
+	DWORD			TraceFlags;			// RTMODE's EVERYRAY, WALLFIRST and NORAYS, as TRACEDEBUG_ bits.
 	UBOOL			TraceInHostMemory;	// RTOPT HOSTMEM: what the shaders that trace read is in the system's memory, as before M93, not the card's.
 	UBOOL			TraceFastTrace;		// RTOPT FASTTRACE: the top level is built to be traced fast rather than built fast.
 	UBOOL			TraceRebuild;		// RTOPT REBUILD: every acceleration structure of a frame is built or refitted, changed or not, as before M93.

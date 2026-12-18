@@ -205,7 +205,7 @@ private:
 	TCHAR					Stats[1024];
 	INT						Twin;			// The mode this one should draw the same picture as, or none.
 	TArray<FColor>			Own[2];			// Two frames of the mode, after the timed ones,
-	TArray<FColor>			Other[2];		// and, turn about with them, two of its twin.
+	TArray<FColor>			Other[2];		// and two of its twin, one before them and one after.
 	INT						ShotX, ShotY;	// Their size.
 	INT						Pictures;		// Pairs of pictures written so far.
 
