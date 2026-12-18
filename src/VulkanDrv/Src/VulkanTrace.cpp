@@ -372,7 +372,7 @@ static void SetInstance( VkAccelerationStructureInstanceKHR& Out, const FVulkanA
 // The top level's one geometry, its instances at InstanceAddress, and the
 // build of it (but where it is built, and its scratch).
 //
-static void TopLevelGeometry( VkDeviceAddress InstanceAddress, UBOOL FastTrace, VkAccelerationStructureGeometryKHR& Geometry, VkAccelerationStructureBuildGeometryInfoKHR& Info )
+static void TopLevelGeometry( VkDeviceAddress InstanceAddress, VkAccelerationStructureGeometryKHR& Geometry, VkAccelerationStructureBuildGeometryInfoKHR& Info )
 {
 	Geometry = { VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR };
 	Geometry.geometryType = VK_GEOMETRY_TYPE_INSTANCES_KHR;
@@ -380,7 +380,7 @@ static void TopLevelGeometry( VkDeviceAddress InstanceAddress, UBOOL FastTrace, 
 	Geometry.geometry.instances.data.deviceAddress	= InstanceAddress;
 	Info = { VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR };
 	Info.type			= VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR;
-	Info.flags			= FastTrace ? VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR : VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR;
+	Info.flags			= VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR;
 	Info.mode			= VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
 	Info.geometryCount	= 1;
 	Info.pGeometries	= &Geometry;
@@ -638,27 +638,6 @@ void UVulkanRenderDevice::ReleaseTraceLevel()
 }
 
 //
-// An RTOPT changed (PLAN.md M93): what depends on it goes, and is made
-// again as the next frame asks for it: the frame's memory and the masks',
-// which are in the system's memory or the card's, and the top level, which
-// is built one way or the other. (No frame is in flight, and nothing is
-// recorded that uses them.)
-//
-void UVulkanRenderDevice::ApplyTraceOptions()
-{
-	guard(UVulkanRenderDevice::ApplyTraceOptions);
-	TraceOptsChanged = 0;
-	for( INT i=0; i<Stream.Num(); i++ )
-		vmaDestroyBuffer( Allocator, Stream(i).Buffer, Stream(i).Allocation );
-	Stream.Empty();
-	StreamChunk		= 0;
-	ReleaseTraceMasks();
-	DestroyAccel( SceneAccel );
-	SceneCapacity = 0;
-	unguard;
-}
-
-//
 // Lets go of the masks' buffer. (No frame in flight may use it.)
 //
 void UVulkanRenderDevice::ReleaseTraceMasks()
@@ -766,7 +745,7 @@ void UVulkanRenderDevice::UploadTraceMasks()
 	BufferInfo.size		= Max<DWORD>( Words, 1 ) * sizeof(DWORD);
 	BufferInfo.usage	= VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
 	VmaAllocationCreateInfo AllocInfo = {};
-	AllocInfo.usage			= TraceInHostMemory ? VMA_MEMORY_USAGE_AUTO : VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+	AllocInfo.usage			= VMA_MEMORY_USAGE_AUTO;
 	AllocInfo.flags			= VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT|VMA_ALLOCATION_CREATE_MAPPED_BIT;
 	AllocInfo.requiredFlags	= VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
 	VmaAllocationInfo Result;
@@ -796,7 +775,7 @@ void UVulkanRenderDevice::GrowSceneAccel( INT Wanted )
 	SceneCapacity = Max( SCENE_MIN_CAPACITY, Wanted*2 );
 	VkAccelerationStructureGeometryKHR Geometry;
 	VkAccelerationStructureBuildGeometryInfoKHR Info;
-	TopLevelGeometry( 0, TraceFastTrace, Geometry, Info );
+	TopLevelGeometry( 0, Geometry, Info );
 	VkAccelerationStructureBuildSizesInfoKHR Sizes = { VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR };
 	uint32_t Capacity = SceneCapacity;
 	vkGetAccelerationStructureBuildSizesKHR( Device, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &Info, &Capacity, &Sizes );
@@ -1047,7 +1026,7 @@ void UVulkanRenderDevice::BuildTraceScene()
 
 	VkAccelerationStructureGeometryKHR SceneGeometry;
 	VkAccelerationStructureBuildGeometryInfoKHR SceneInfo;
-	TopLevelGeometry( InstanceAddress, TraceFastTrace, SceneGeometry, SceneInfo );
+	TopLevelGeometry( InstanceAddress, SceneGeometry, SceneInfo );
 	SceneInfo.dstAccelerationStructure = SceneAccel.Handle;
 	VkAccelerationStructureBuildSizesInfoKHR SceneSizes = { VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR };
 	uint32_t Capacity = SceneCapacity;
@@ -1175,6 +1154,8 @@ QWORD UVulkanRenderDevice::TraceSurfaceData( const FTraceSurface& S )
 	for( INT i=0; i<S.NumLights; i++ )
 		Lights[i] = (DWORD)S.Lights[i] | (S.Baked[i] ? TRACE_BAKED : 0);
 	TraceSurfaceRecords.AddItem( R );
+	TraceSurfaceAddresses.AddItem( Address );
+	TraceSurfaceTraced.AddItem( S.NumLights );
 	return Address;
 	unguard;
 }
@@ -1206,6 +1187,7 @@ void UVulkanRenderDevice::WriteClearLights()
 			Traced += !Clear;
 		}
 		R->Traced = Traced;
+		TraceSurfaceTraced(s) = Traced;
 	}
 	unguard;
 }
@@ -1324,7 +1306,8 @@ void UVulkanRenderDevice::WriteTraceLights()
 
 //
 // The frame's scene is complete: its acceleration structures are built,
-// and RTDEBUG drawn over it.
+// its draws issued, now that which of them trace is known, and RTDEBUG
+// drawn over them.
 //
 void UVulkanRenderDevice::TraceFrame()
 {
@@ -1332,6 +1315,7 @@ void UVulkanRenderDevice::TraceFrame()
 	if( Trace.FrameTaken && TraceSet )
 	{
 		BuildTraceScene();
+		IssueDraws();
 		if( TraceDebug==TRACEDEBUG_BVH )
 			DrawTraceDebug();
 	}

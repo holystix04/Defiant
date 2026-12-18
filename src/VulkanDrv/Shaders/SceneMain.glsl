@@ -51,6 +51,7 @@ void main()
 	vec4 Lit = Diffuse;
 	if( PastFull && (C.Flags & SCENE_Overbright)!=0u )
 		Lit.rgb += Over.rgb;
+	Lit.rgb = max( Lit.rgb, vec3(0.0) );
 	vec4 Color = Lit;
 	if( (C.Flags & SCENE_Texture0)!=0u )
 	{

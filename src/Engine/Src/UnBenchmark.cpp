@@ -58,14 +58,13 @@ static const TCHAR* GBenchmarkMaps[] =
 // that set it, with semicolons between (after the options are put back as
 // they start), and its twin, the mode whose picture it should draw, if any.
 //   -everyray traces the rays that can't change a pixel as well (M91);
-//   -wallfirst has a light's ray against the Bsp go first where the
-//    light map says the Bsp most likely hides the light (M93);
 //   -norays traces none: what the shaders cost without them;
-//   -hostmem keeps what the shaders read in the system's memory (M93);
+//   -alltraced draws every light map with the shader that traces, where
+//    the others draw those with nothing to trace with the one that
+//    doesn't (M93);
 //   -rebuild builds every acceleration structure each frame, as when
 //    everything moves, where the others build only what changed, which at
-//    a paused game's camera is nothing (M93);
-//   -fasttrace does that with the top level built to be traced fast.
+//    a paused game's camera is nothing (M93).
 struct FBenchmarkMode
 {
 	const TCHAR*	Name;
@@ -76,25 +75,21 @@ static const FBenchmarkMode GBenchmarkModes[] =
 {
 	{ TEXT("off"),				TEXT("RTMODE OFF"),							NULL						},
 	{ TEXT("shadows-everyray"),	TEXT("RTMODE SHADOWS EVERYRAY"),			NULL						},
-	{ TEXT("shadows-wallfirst"),TEXT("RTMODE SHADOWS WALLFIRST"),			TEXT("shadows-everyray")	},
+	{ TEXT("shadows-alltraced"),TEXT("RTOPT ALLTRACED 1;RTMODE SHADOWS"),	TEXT("shadows-everyray")	},
 	{ TEXT("shadows"),			TEXT("RTMODE SHADOWS"),						TEXT("shadows-everyray")	},
 	{ TEXT("shadows-norays"),	TEXT("RTMODE SHADOWS NORAYS"),				NULL						},
-	{ TEXT("shadows-hostmem"),	TEXT("RTOPT HOSTMEM 1;RTMODE SHADOWS"),		TEXT("shadows")				},
 	{ TEXT("shadows-rebuild"),	TEXT("RTOPT REBUILD 1;RTMODE SHADOWS"),		TEXT("shadows")				},
 	{ TEXT("soft-everyray"),	TEXT("RTMODE SOFT EVERYRAY"),				NULL						},
-	{ TEXT("soft-wallfirst"),	TEXT("RTMODE SOFT WALLFIRST"),			TEXT("soft-everyray")		},
+	{ TEXT("soft-alltraced"),	TEXT("RTOPT ALLTRACED 1;RTMODE SOFT"),		TEXT("soft-everyray")		},
 	{ TEXT("soft"),				TEXT("RTMODE SOFT"),						TEXT("soft-everyray")		},
 	{ TEXT("ao-everyray"),		TEXT("RTMODE AO EVERYRAY"),					NULL						},
 	{ TEXT("ao"),				TEXT("RTMODE AO"),							TEXT("ao-everyray")			},
 	{ TEXT("full-everyray"),	TEXT("RTMODE FULL EVERYRAY"),				NULL						},
-	{ TEXT("full-wallfirst"),	TEXT("RTMODE FULL WALLFIRST"),			TEXT("full-everyray")		},
 	{ TEXT("full"),				TEXT("RTMODE FULL"),						TEXT("full-everyray")		},
 	{ TEXT("full-norays"),		TEXT("RTMODE FULL NORAYS"),					NULL						},
-	{ TEXT("full-hostmem"),		TEXT("RTOPT HOSTMEM 1;RTMODE FULL"),		TEXT("full")				},
 	{ TEXT("full-rebuild"),		TEXT("RTOPT REBUILD 1;RTMODE FULL"),		TEXT("full")				},
-	{ TEXT("full-fasttrace"),	TEXT("RTOPT REBUILD 1;RTOPT FASTTRACE 1;RTMODE FULL"),	TEXT("full")		},
 };
-static const TCHAR* GBenchmarkReset = TEXT("RTOPT HOSTMEM 0;RTOPT FASTTRACE 0;RTOPT REBUILD 0");
+static const TCHAR* GBenchmarkReset = TEXT("RTOPT REBUILD 0;RTOPT ALLTRACED 0");
 
 // How long the run waits for a map, and how long a map is left to start.
 #define BENCH_TRAVEL_FRAMES	600
@@ -116,7 +111,7 @@ FBenchmark::FBenchmark()
 ,	iCamera			( 0 )
 ,	iMode			( 0 )
 ,	Traces			( 0 )
-,	MaxPictures		( 8 )
+,	MaxPictures		( 16 )
 ,	ModeFrame		( 0 )
 ,	LastTime		( 0.0 )
 ,	Results			( 0 )
@@ -127,6 +122,8 @@ FBenchmark::FBenchmark()
 ,	ShotX			( 0 )
 ,	ShotY			( 0 )
 ,	Pictures		( 0 )
+,	PictureMap		( INDEX_NONE )
+,	PictureCamera	( INDEX_NONE )
 {
 	Stats[0] = 0;
 }
@@ -361,12 +358,13 @@ void FBenchmark::EndMode( ULevel* Level )
 	debugf( TEXT("%s"), *Line );
 	Results++;
 
-	// Where they differ, and the two pictures, for the first few.
+	// Where they differ, and the two pictures, for the first mode that
+	// differs at each of the first few cameras that have one.
 	if( Differ )
 	{
 		const TCHAR* TwinName = GBenchmarkModes[Twin].Name;
 		FString Wrote;
-		if( Pictures<MaxPictures )
+		if( Pictures<MaxPictures && (PictureMap!=iMap || PictureCamera!=iCamera) )
 		{
 			static const TCHAR* Folder = TEXT("..") PATH_SEPARATOR TEXT("Benchmark");
 			GFileManager->MakeDirectory( Folder );
@@ -377,6 +375,8 @@ void FBenchmark::EndMode( ULevel* Level )
 			{
 				Wrote = FString::Printf( TEXT(" pictures=Benchmark/%s_%s_%s.png,.twin.png"), Map, Camera, Mode.Name );
 				Pictures++;
+				PictureMap		= iMap;
+				PictureCamera	= iCamera;
 			}
 		}
 		debugf( TEXT("Benchmark: differ map=%s camera=%s mode=%s twin=%s box=%i,%i-%i,%i%s pixels:%s"),

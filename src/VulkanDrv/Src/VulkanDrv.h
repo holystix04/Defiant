@@ -61,6 +61,24 @@ struct FVulkanAccel
 // A mesh's bottom level, kept from frame to frame for the same actor's
 // mesh posed again (refitted), until it hasn't been drawn for a while.
 //
+// One of a frame's draws, or the depth cleared between two of them, kept
+// until the frame's end.
+//
+struct FVulkanDraw
+{
+	UBOOL			ClearDepth;		// Not a draw: the depth is cleared.
+	DWORD			PipelineKey;
+	UBOOL			ZWrite;
+	INT				ZFunc;
+	INT				ZBias;
+	VkDescriptorSet	Sets[2];
+	FSceneConstants	Constants;
+	VkBuffer		VertexBuffer, IndexBuffer;
+	DWORD			VertexOffset, IndexOffset, NumIndices;
+	INT				Surface;		// Which of the frame's light maps with shadows it draws (Trace.Surfaces), or INDEX_NONE.
+};
+
+//
 struct FVulkanMeshAccel
 {
 	AActor*			Actor;
@@ -150,6 +168,12 @@ class UVulkanRenderDevice : public UHardwareRenderDevice
 	VkDescriptorPool	PresentSetPool;
 	VkPipeline			BoundPipeline;
 
+	// The frame's draws, in their order, which go into its commands only
+	// at its end (IssueDraws): which shader a light map is drawn with
+	// depends on what the frame's meshes turn out to be (PLAN.md M93).
+	TArray<FVulkanDraw>	Draws;
+	FVulkanDraw			DrawState;			// What ApplyState last set, for the draws that follow.
+
 	// Ray tracing (VulkanTrace.cpp): the acceleration structures, built
 	// from the scene HardwareDrv gathers, and what draws RTDEBUG.
 	VkDeviceSize		ScratchAlignment;
@@ -195,6 +219,8 @@ class UVulkanRenderDevice : public UHardwareRenderDevice
 	VkDeviceAddress		TraceLightsAddress;
 	struct FVulkanTraceFrame* TraceFrameRecord;	// What the frame's records share, in its memory, written with its top level.
 	TArray<void*>		TraceSurfaceRecords;	// The frame's light maps' records (FVulkanTraceSurface), in its memory, as Trace.Surfaces has them.
+	TArray<QWORD>		TraceSurfaceAddresses;	// Where the shaders find each,
+	TArray<DWORD>		TraceSurfaceTraced;		// and how many of its lights a ray could take light from (its Traced).
 	VkDeviceAddress		TraceFrameAddress;
 
 	// Constructors.
@@ -213,6 +239,7 @@ class UVulkanRenderDevice : public UHardwareRenderDevice
 	void ClearDepth();
 	void ApplyState( const FHardwareDrawState& S );
 	void DrawBatch( UBOOL Lines );
+	void IssueDraws();
 	UBOOL ReadFrame( TArray<DWORD>& Pixels );
 	FHardwareTexture* CreateTexture( QWORD CacheID, UBOOL BC1, INT USize, INT VSize, INT Levels );
 	void StartUpload( FHardwareTexture* Tex );
@@ -261,7 +288,6 @@ class UVulkanRenderDevice : public UHardwareRenderDevice
 	void BuildTraceScene();
 	void UploadTraceMasks();
 	void ReleaseTraceMasks();
-	void ApplyTraceOptions();
 	void DrawTraceDebug();
 };
 

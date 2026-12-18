@@ -1290,12 +1290,11 @@ BYTE* UVulkanRenderDevice::AllocateStream( DWORD Size, DWORD Alignment, VkBuffer
 		Info.usage |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT|VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR|VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
 	VmaAllocationCreateInfo AllocInfo = {};
 
-	// With ray tracing, the shaders read the frame's records, lights and
-	// tables from it at every pixel and every ray: it is in the card's own
-	// memory if the CPU can write that, which a card apart from the
-	// system's reads much faster than the system's (PLAN.md M93). It is
-	// only ever written here, never read back.
-	AllocInfo.usage			= RayTracing && !TraceInHostMemory ? VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE : VMA_MEMORY_USAGE_AUTO;
+	// Written in order and never read back. With ray tracing the shaders
+	// read the frame's records, lights and tables from it at every pixel:
+	// VMA puts it in the card's own memory where the CPU can write that,
+	// and the log says which it got (PLAN.md M93).
+	AllocInfo.usage			= VMA_MEMORY_USAGE_AUTO;
 	AllocInfo.flags			= VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT|VMA_ALLOCATION_CREATE_MAPPED_BIT;
 	AllocInfo.requiredFlags	= VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
 	VmaAllocationInfo Result;
@@ -1497,8 +1496,6 @@ void UVulkanRenderDevice::BeginFrame( FPlane ScreenClear )
 {
 	guard(UVulkanRenderDevice::BeginFrame);
 	WaitForFrame();
-	if( TraceOptsChanged && !Uploading )
-		ApplyTraceOptions();
 	if( !ColorImage || FrameX!=Viewport->SizeX || FrameY!=Viewport->SizeY )
 	{
 		WaitIdle();
@@ -1590,6 +1587,9 @@ void UVulkanRenderDevice::BeginFrame( FPlane ScreenClear )
 	TraceFrameRecord	= NULL;
 	TraceFrameAddress	= 0;
 	TraceSurfaceRecords.Empty( TraceSurfaceRecords.Num() );
+	TraceSurfaceAddresses.Empty( TraceSurfaceAddresses.Num() );
+	TraceSurfaceTraced.Empty( TraceSurfaceTraced.Num() );
+	Draws.Empty( Draws.Num() );
 	unguard;
 }
 
@@ -1599,6 +1599,7 @@ void UVulkanRenderDevice::BeginFrame( FPlane ScreenClear )
 void UVulkanRenderDevice::EndFrame( UBOOL Blit )
 {
 	guard(UVulkanRenderDevice::EndFrame);
+	IssueDraws();
 	vkCmdEndRendering( DrawCommands );
 
 	// An image of the swapchain to show it on, unless the window is

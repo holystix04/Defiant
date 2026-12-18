@@ -207,7 +207,8 @@ private:
 	TArray<FColor>			Own[2];			// Two frames of the mode, after the timed ones,
 	TArray<FColor>			Other[2];		// and two of its twin, one before them and one after.
 	INT						ShotX, ShotY;	// Their size.
-	INT						Pictures;		// Pairs of pictures written so far.
+	INT						Pictures;		// Pairs of pictures written so far,
+	INT						PictureMap, PictureCamera;	// and where the last was taken: a camera gives one.
 
 	void NextMap( UEngine* Engine, UViewport* Viewport, ULevel* Level );
 	void SetMode( UViewport* Viewport, INT Mode );

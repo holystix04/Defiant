@@ -132,7 +132,7 @@ UBOOL UHardwareRenderDevice::Init( UViewport* InViewport, INT NewX, INT NewY, IN
 	AlphaToCoverage = 0;
 	TraceMuted = 0;
 	TraceFlags = 0;
-	TraceInHostMemory = TraceFastTrace = TraceRebuild = TraceOptsChanged = 0;
+	TraceRebuild = TraceAllTraced = 0;
 	FrameGpuMs = -1.f;
 	FrameBuildMs = FrameWaitMs = 0.f;
 
@@ -440,7 +440,7 @@ UBOOL UHardwareRenderDevice::Exec( const TCHAR* Cmd, FOutputDevice& Ar )
 					Mode = i;
 			if( Mode==INDEX_NONE )
 			{
-				Ar.Log( TEXT("RTMODE: OFF for no ray tracing; SHADOWS for hard shadows alone; SOFT for soft shadows; AO for hard shadows and ambient occlusion; FULL for soft shadows, ambient occlusion and bounce light; then, for measuring, EVERYRAY to trace the rays that can't change a pixel as well, WALLFIRST for a light's ray against the Bsp first where the light map looks shadowed by it, NORAYS for none at all") );
+				Ar.Log( TEXT("RTMODE: OFF for no ray tracing; SHADOWS for hard shadows alone; SOFT for soft shadows; AO for hard shadows and ambient occlusion; FULL for soft shadows, ambient occlusion and bounce light; then, for measuring, EVERYRAY to trace the rays that can't change a pixel as well, or NORAYS for none at all") );
 				return 1;
 			}
 			TraceMuted			 = Mode==0;
@@ -453,46 +453,31 @@ UBOOL UHardwareRenderDevice::Exec( const TCHAR* Cmd, FOutputDevice& Ar )
 				More = 0;
 				if( ParseCommand(&Cmd,TEXT("EVERYRAY")) )
 					TraceFlags |= TRACEDEBUG_EveryRay, More = 1;
-				if( ParseCommand(&Cmd,TEXT("WALLFIRST")) )
-					TraceFlags |= TRACEDEBUG_WallFirst, More = 1;
 				if( ParseCommand(&Cmd,TEXT("NORAYS")) )
 					TraceFlags |= TRACEDEBUG_NoRays, More = 1;
 			}
 		}
-		Ar.Logf( TEXT("RTMODE %s%s%s%s"),
+		Ar.Logf( TEXT("RTMODE %s%s%s"),
 			TraceMuted ? Modes[0] : RayTracedSoftShadows ? (RayTracedAO ? Modes[4] : Modes[2]) : RayTracedAO ? Modes[3] : Modes[1],
 			(TraceFlags & TRACEDEBUG_EveryRay) ? TEXT(" EVERYRAY") : TEXT(""),
-			(TraceFlags & TRACEDEBUG_WallFirst) ? TEXT(" WALLFIRST") : TEXT(""),
 			(TraceFlags & TRACEDEBUG_NoRays) ? TEXT(" NORAYS") : TEXT("") );
 		return 1;
 	}
 	else if( ParseCommand(&Cmd,TEXT("RTOPT")) )
 	{
 		// How the device goes about ray tracing, for measuring one way
-		// against another on the same frames (PLAN.md M93). Neither changes
-		// what is drawn, and nothing is saved.
-		if( ParseCommand(&Cmd,TEXT("HOSTMEM")) )
-		{
-			UBOOL Wanted = appAtoi(Cmd)!=0;
-			TraceOptsChanged |= Wanted!=TraceInHostMemory;
-			TraceInHostMemory = Wanted;
-		}
-		else if( ParseCommand(&Cmd,TEXT("FASTTRACE")) )
-		{
-			UBOOL Wanted = appAtoi(Cmd)!=0;
-			TraceOptsChanged |= Wanted!=TraceFastTrace;
-			TraceFastTrace = Wanted;
-		}
-		else if( ParseCommand(&Cmd,TEXT("REBUILD")) )
-		{
+		// against another on the same frames (PLAN.md M93). None of them
+		// changes what is drawn, and nothing is saved.
+		if( ParseCommand(&Cmd,TEXT("REBUILD")) )
 			TraceRebuild = appAtoi(Cmd)!=0;
-		}
+		else if( ParseCommand(&Cmd,TEXT("ALLTRACED")) )
+			TraceAllTraced = appAtoi(Cmd)!=0;
 		else if( *Cmd )
 		{
-			Ar.Log( TEXT("RTOPT: HOSTMEM 1 keeps what the shaders that trace read in the system's memory, 0 in the graphics card's; FASTTRACE 1 builds each frame's acceleration structure to be traced fast, 0 to be built fast; REBUILD 1 builds every acceleration structure each frame, 0 only those that changed") );
+			Ar.Log( TEXT("RTOPT: REBUILD 1 builds every acceleration structure each frame, 0 only those that changed; ALLTRACED 1 draws every light map with the shader that traces, 0 those with nothing to trace with the one that doesn't") );
 			return 1;
 		}
-		Ar.Logf( TEXT("RTOPT HOSTMEM %i FASTTRACE %i REBUILD %i"), TraceInHostMemory, TraceFastTrace, TraceRebuild );
+		Ar.Logf( TEXT("RTOPT REBUILD %i ALLTRACED %i"), TraceRebuild, TraceAllTraced );
 		return 1;
 	}
 	else if( ParseCommand(&Cmd,TEXT("RTDEBUG")) )

@@ -382,13 +382,10 @@ enum ETraceDebug
 
 // With the view, in what the shaders are told, for measuring (RTMODE,
 // PLAN.md M92, M93): EVERYRAY has them trace the rays that can't change a
-// pixel as well (M91); WALLFIRST, a light's ray against the Bsp before its
-// ray against movers and meshes where the light map says the Bsp most
-// likely hides the light; NORAYS, no ray at all, each answering that
-// nothing was in its way.
+// pixel as well (M91); NORAYS, no ray at all, each answering that nothing
+// was in its way.
 #define TRACEDEBUG_EveryRay		0x100
-#define TRACEDEBUG_WallFirst	0x200
-#define TRACEDEBUG_NoRays		0x400
+#define TRACEDEBUG_NoRays		0x200
 
 // The most lights a surface's shadows are traced from: the strongest of its
 // light map's. Each pixel traces the four strongest of these where it is.
@@ -608,11 +605,9 @@ public:
 	FTraceScene		Trace;
 	BYTE			TraceDebug;			// ETraceDebug, from the RTDEBUG command.
 	UBOOL			TraceMuted;			// RTMODE OFF: nothing is traced, though the device could.
-	DWORD			TraceFlags;			// RTMODE's EVERYRAY, WALLFIRST and NORAYS, as TRACEDEBUG_ bits.
-	UBOOL			TraceInHostMemory;	// RTOPT HOSTMEM: what the shaders that trace read is in the system's memory, as before M93, not the card's.
-	UBOOL			TraceFastTrace;		// RTOPT FASTTRACE: the top level is built to be traced fast rather than built fast.
+	DWORD			TraceFlags;			// RTMODE's EVERYRAY and NORAYS, as TRACEDEBUG_ bits.
 	UBOOL			TraceRebuild;		// RTOPT REBUILD: every acceleration structure of a frame is built or refitted, changed or not, as before M93.
-	UBOOL			TraceOptsChanged;	// An RTOPT changed: the device makes what depends on it again before its next frame.
+	UBOOL			TraceAllTraced;		// RTOPT ALLTRACED: a light map with nothing to trace is drawn with the shader that traces all the same, as before M93.
 	FLOAT			TraceBounce;		// RayTracedBounce as the settings have it, which RTMODE FULL puts back.
 	FLOAT			FrameGpuMs;			// How long the last finished frame's commands took the GPU, in milliseconds; less than 0 if the device can't say.
 	FLOAT			FrameBuildMs;		// How much of that went before its drawing: its uploads, and the acceleration structures' builds.
