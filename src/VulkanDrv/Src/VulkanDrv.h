@@ -66,6 +66,7 @@ struct FVulkanMeshAccel
 	AActor*			Actor;
 	INT				NumVerts, NumTris, NumMasked;
 	DWORD			IndexCrc;		// Of its triangles' indices, the masked ones' too: a refit needs the same ones.
+	DWORD			VertCrc;		// Of its corners, as they were when it was last built or refitted.
 	FVulkanAccel	Accel;
 	INT				Refits;			// Since it was last built.
 	INT				LastFrame;		// The last frame it was drawn in.
@@ -125,6 +126,7 @@ class UVulkanRenderDevice : public UHardwareRenderDevice
 	DOUBLE				TimeScale;			// Milliseconds a tick.
 	QWORD				TimeMask;			// The bits of a reading that count.
 	UBOOL				TimedUploads;		// The frame in flight had uploads.
+	DWORD				StreamMemory;		// The properties of the memory the frame's last new chunk got, once logged.
 
 	// Memory for one frame.
 	TArray<FVulkanStreamChunk> Stream;
@@ -160,6 +162,8 @@ class UVulkanRenderDevice : public UHardwareRenderDevice
 	FVulkanAccel		SceneAccel;			// The top level.
 	INT					SceneCapacity;		// Instances it has room for.
 	INT					SceneWanted;		// Instances the last frame had, or would have had.
+	INT					SceneBuilt;			// Instances it was last built from, or INDEX_NONE if it hasn't been.
+	DWORD				SceneBuiltCrc;		// Of those instances.
 	UBOOL				SceneShortLogged;	// A frame had more instances than room, and it was logged.
 	VkBuffer			ScratchBuffer;
 	VmaAllocation		ScratchAllocation;
@@ -257,6 +261,7 @@ class UVulkanRenderDevice : public UHardwareRenderDevice
 	void BuildTraceScene();
 	void UploadTraceMasks();
 	void ReleaseTraceMasks();
+	void ApplyTraceOptions();
 	void DrawTraceDebug();
 };
 

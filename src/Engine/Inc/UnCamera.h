@@ -311,6 +311,7 @@ class ENGINE_API UViewport : public UPlayer
 	void ExecMacro( const TCHAR* Filename, FOutputDevice& Ar=*GLog );
 	void DumpScreen( TCHAR* Filename, INT BitCount );
 	UBOOL DumpScreenPng( const TCHAR* Filename );
+	static UBOOL WritePng( const TCHAR* Filename, const FColor* Pixels, INT USize, INT VSize );
 	void TakeScreenshot();
 
 	// UViewport inlines.

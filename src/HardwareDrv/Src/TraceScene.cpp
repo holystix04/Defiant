@@ -472,7 +472,7 @@ void UHardwareRenderDevice::FindClearLights()
 {
 	guard(UHardwareRenderDevice::FindClearLights);
 	Trace.ClearSurfaces = 0;
-	if( !Trace.Surfaces.Num() || TraceEveryRay )
+	if( !Trace.Surfaces.Num() || (TraceFlags & TRACEDEBUG_EveryRay) )
 		return;
 
 	// The movers that are shown, where they are, and the meshes.

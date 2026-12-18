@@ -5,29 +5,38 @@
 	-BENCHMARK on the command line starts it (UnHarness.h has its
 	parameters). It goes through its maps. On each it lets the level start,
 	chooses cameras as the screenshot test does, pauses the game, and at each
-	camera runs every ray tracing mode in turn (the render device's RTMODE
-	command; a device that can't trace rays has the one mode). A mode's
-	first frames are left out, for the pipelines it makes; then each frame
-	is timed, from the end of the one before to its own, with nothing
-	waiting for the display, and the device is asked how long its commands
-	took the GPU. Two more frames are read back: a mode whose picture should
-	be another's, pixel for pixel (one without the rays that can't change a
-	pixel against the one with every ray, PLAN.md M91), is compared with it,
-	and with its own next frame, which says how much of a difference is the
-	level's own doing (animated textures don't pause).
+	camera runs every mode in turn: a ray tracing mode (the render device's
+	RTMODE command) with the way the device goes about it (RTOPT); a device
+	that can't trace rays has the one mode. A mode's first frames are left
+	out, for the pipelines it makes; then each frame is timed, from the end
+	of the one before to its own, with nothing waiting for the display, and
+	the device is asked how long its commands took the GPU, how much of that
+	went before the drawing (the acceleration structures' builds), and how
+	long the CPU waited for the frame.
+
+	Then the pictures. A mode that should draw what another draws (its
+	twin: the same mode with every ray traced, PLAN.md M91, or gone about
+	another way) is compared with it pixel for pixel, on frames taken turn
+	about: twin, mode, twin, mode. Levels don't keep still when paused
+	(animated textures don't), so a pixel counts as differing only where it
+	is the same in the mode's two frames and in the twin's two, and not the
+	same in both; the pixels that changed by themselves are counted apart.
+	Where pixels differ, a second line says where, and the two pictures are
+	written to Benchmark/, beside System/, for the first few.
 
 	Each camera and mode gets one line in the log:
 
 	Benchmark: map=M camera=C mode=full frames=120 ms=8.31 min=8.02
-	    med=8.29 p99=9.10 max=9.44 gpu=7.80 gpumed=7.78 differ=0 delta=0
-	    noise=0 stats: surf=...
+	    med=8.29 p99=9.10 max=9.44 gpu=7.80 gpumed=7.78 build=0.41
+	    wait=6.90 differ=0 delta=0 moving=0 stats: surf=...
 
 	ms is the mean frame time in milliseconds, then the quickest, the
 	median, the 99th percentile and the slowest; gpu and gpumed the mean and
-	median on the GPU, or - if the device can't say; differ how many pixels
-	differ from the mode it is compared with, by delta levels at most, and
-	noise how many differ between its own two frames; stats is the device's
-	STAT line for the last timed frame.
+	median on the GPU, build the median of what went before the drawing and
+	wait of the CPU's wait, or - if the device can't say; differ how many
+	pixels differ from the twin's, by delta levels at most, and moving how
+	many changed by themselves; stats is the device's STAT line for the last
+	timed frame.
 =============================================================================*/
 
 #include "EnginePrivate.h"
@@ -43,30 +52,54 @@ static const TCHAR* GBenchmarkMaps[] =
 	TEXT("M04_WorfL1b"), TEXT("M05_SiskoL1a"), TEXT("M07_SiskoL1B"), TEXT("M10_SiskoL1B"),
 };
 
-// The modes, in the order they run: each one's name, what sets the device
-// to it, and the mode before it whose picture it should draw, if any.
+// The modes, in the order they run: each one's name, the device's commands
+// that set it, with semicolons between (after the options are put back as
+// they start), and its twin, the mode whose picture it should draw, if any.
+//   -everyray traces the rays that can't change a pixel as well (M91);
+//   -objfirst has a light's ray against movers and meshes always before
+//    the Bsp's, as M91 had it (M93);
+//   -norays traces none: what the shaders cost without them;
+//   -hostmem keeps what the shaders read in the system's memory (M93);
+//   -rebuild builds every acceleration structure each frame, as when
+//    everything moves, where the others build only what changed, which at
+//    a paused game's camera is nothing (M93);
+//   -fasttrace does that with the top level built to be traced fast.
 struct FBenchmarkMode
 {
 	const TCHAR*	Name;
-	const TCHAR*	Command;
-	INT				Same;
+	const TCHAR*	Commands;
+	const TCHAR*	Twin;
 };
 static const FBenchmarkMode GBenchmarkModes[] =
 {
-	{ TEXT("off"),				TEXT("RTMODE OFF"),					INDEX_NONE	},
-	{ TEXT("shadows-everyray"),	TEXT("RTMODE SHADOWS EVERYRAY"),	INDEX_NONE	},
-	{ TEXT("shadows"),			TEXT("RTMODE SHADOWS"),				1			},
-	{ TEXT("soft-everyray"),	TEXT("RTMODE SOFT EVERYRAY"),		INDEX_NONE	},
-	{ TEXT("soft"),				TEXT("RTMODE SOFT"),				3			},
-	{ TEXT("ao-everyray"),		TEXT("RTMODE AO EVERYRAY"),			INDEX_NONE	},
-	{ TEXT("ao"),				TEXT("RTMODE AO"),					5			},
-	{ TEXT("full-everyray"),	TEXT("RTMODE FULL EVERYRAY"),		INDEX_NONE	},
-	{ TEXT("full"),				TEXT("RTMODE FULL"),				7			},
+	{ TEXT("off"),				TEXT("RTMODE OFF"),							NULL						},
+	{ TEXT("shadows-everyray"),	TEXT("RTMODE SHADOWS EVERYRAY"),			NULL						},
+	{ TEXT("shadows-objfirst"),	TEXT("RTMODE SHADOWS OBJECTFIRST"),			TEXT("shadows-everyray")	},
+	{ TEXT("shadows"),			TEXT("RTMODE SHADOWS"),						TEXT("shadows-everyray")	},
+	{ TEXT("shadows-norays"),	TEXT("RTMODE SHADOWS NORAYS"),				NULL						},
+	{ TEXT("shadows-hostmem"),	TEXT("RTOPT HOSTMEM 1;RTMODE SHADOWS"),		TEXT("shadows")				},
+	{ TEXT("shadows-rebuild"),	TEXT("RTOPT REBUILD 1;RTMODE SHADOWS"),		TEXT("shadows")				},
+	{ TEXT("soft-everyray"),	TEXT("RTMODE SOFT EVERYRAY"),				NULL						},
+	{ TEXT("soft-objfirst"),	TEXT("RTMODE SOFT OBJECTFIRST"),			TEXT("soft-everyray")		},
+	{ TEXT("soft"),				TEXT("RTMODE SOFT"),						TEXT("soft-everyray")		},
+	{ TEXT("ao-everyray"),		TEXT("RTMODE AO EVERYRAY"),					NULL						},
+	{ TEXT("ao"),				TEXT("RTMODE AO"),							TEXT("ao-everyray")			},
+	{ TEXT("full-everyray"),	TEXT("RTMODE FULL EVERYRAY"),				NULL						},
+	{ TEXT("full-objfirst"),	TEXT("RTMODE FULL OBJECTFIRST"),			TEXT("full-everyray")		},
+	{ TEXT("full"),				TEXT("RTMODE FULL"),						TEXT("full-everyray")		},
+	{ TEXT("full-norays"),		TEXT("RTMODE FULL NORAYS"),					NULL						},
+	{ TEXT("full-hostmem"),		TEXT("RTOPT HOSTMEM 1;RTMODE FULL"),		TEXT("full")				},
+	{ TEXT("full-rebuild"),		TEXT("RTOPT REBUILD 1;RTMODE FULL"),		TEXT("full")				},
+	{ TEXT("full-fasttrace"),	TEXT("RTOPT REBUILD 1;RTOPT FASTTRACE 1;RTMODE FULL"),	TEXT("full")		},
 };
+static const TCHAR* GBenchmarkReset = TEXT("RTOPT HOSTMEM 0;RTOPT FASTTRACE 0;RTOPT REBUILD 0");
 
 // How long the run waits for a map, and how long a map is left to start.
 #define BENCH_TRAVEL_FRAMES	600
 #define BENCH_SETTLE_FRAMES	60
+
+// How many of a mode's differing pixels its second line gives.
+#define BENCH_SAMPLES 8
 
 /*-----------------------------------------------------------------------------
 	Setup.
@@ -79,16 +112,53 @@ FBenchmark::FBenchmark()
 ,	FromLevel		( NULL )
 ,	iCamera			( 0 )
 ,	iMode			( 0 )
-,	NumModes		( 1 )
+,	Traces			( 0 )
+,	MaxPictures		( 8 )
 ,	ModeFrame		( 0 )
 ,	LastTime		( 0.0 )
 ,	Results			( 0 )
 ,	NumCameras		( 4 )
 ,	WarmFrames		( 20 )
 ,	Frames			( 120 )
-,	ReferenceMode	( INDEX_NONE )
+,	Twin			( INDEX_NONE )
+,	ShotX			( 0 )
+,	ShotY			( 0 )
+,	Pictures		( 0 )
 {
 	Stats[0] = 0;
+}
+
+// The names a parameter of the command line lists, with commas between,
+// up to the next space. (Parse stops a value at its first comma.)
+static void ParseNames( const TCHAR* CmdLine, const TCHAR* Match, TArray<FString>& Names )
+{
+	const TCHAR* List = appStrfind( CmdLine, Match );
+	if( !List )
+		return;
+	FString Name;
+	for( const TCHAR* S=List+appStrlen(Match); ; S++ )
+	{
+		UBOOL End = !*S || *S==' ' || *S=='\t';
+		if( !End && *S!=',' && *S!='"' )
+			Name += FString::Printf( TEXT("%c"), *S );
+		else if( End || *S==',' )
+		{
+			if( Name.Len() )
+				Names.AddItem( Name );
+			Name = TEXT("");
+			if( End )
+				break;
+		}
+	}
+}
+
+// A mode by its name, or none.
+static INT FindMode( const TCHAR* Name )
+{
+	for( INT i=0; Name && i<ARRAY_COUNT(GBenchmarkModes); i++ )
+		if( appStricmp( GBenchmarkModes[i].Name, Name )==0 )
+			return i;
+	return INDEX_NONE;
 }
 
 //
@@ -97,32 +167,18 @@ FBenchmark::FBenchmark()
 void FBenchmark::Init( const TCHAR* CmdLine )
 {
 	guard(FBenchmark::Init);
-	FString List;
-	if( Parse( CmdLine, TEXT("BENCHMAPS="), List ) )
-	{
-		// Names with commas between.
-		FString Name;
-		for( const TCHAR* S=*List; ; S++ )
-		{
-			if( *S && *S!=',' )
-				Name += FString::Printf( TEXT("%c"), *S );
-			else
-			{
-				if( Name.Len() )
-					Maps.AddItem( Name );
-				Name = TEXT("");
-				if( !*S )
-					break;
-			}
-		}
-	}
+	ParseNames( CmdLine, TEXT("BENCHMAPS="), Maps );
 	if( !Maps.Num() )
 		for( INT i=0; i<ARRAY_COUNT(GBenchmarkMaps); i++ )
 			Maps.AddItem( FString(GBenchmarkMaps[i]) );
+	ParseNames( CmdLine, TEXT("BENCHMODES="), ModeNames );
 	Parse( CmdLine, TEXT("BENCHCAMERAS="), NumCameras );
 	Parse( CmdLine, TEXT("BENCHFRAMES="), Frames );
+	Parse( CmdLine, TEXT("BENCHWARM="), WarmFrames );
+	Parse( CmdLine, TEXT("BENCHPICTURES="), MaxPictures );
 	NumCameras	= Clamp( NumCameras, 1, 32 );
 	Frames		= Clamp( Frames, 2, 5000 );
+	WarmFrames	= Clamp( WarmFrames, 1, 5000 );
 	debugf( NAME_Init, TEXT("Benchmark: %i maps, %i cameras each, %i frames a mode after %i"), Maps.Num(), NumCameras, Frames, WarmFrames );
 	unguard;
 }
@@ -155,19 +211,45 @@ void FBenchmark::NextMap( UEngine* Engine, UViewport* Viewport, ULevel* Level )
 }
 
 //
+// Set the device to a mode, for its next frame.
+//
+void FBenchmark::SetMode( UViewport* Viewport, INT Mode )
+{
+	guard(FBenchmark::SetMode);
+	if( !Traces )
+		return;
+	FString Commands = FString(GBenchmarkReset) + TEXT(";") + GBenchmarkModes[Mode].Commands;
+	FString Command;
+	for( const TCHAR* S=*Commands; ; S++ )
+	{
+		if( *S && *S!=';' )
+			Command += FString::Printf( TEXT("%c"), *S );
+		else
+		{
+			FStringOutputDevice Said;
+			if( Command.Len() )
+				Viewport->RenDev->Exec( *Command, Said );
+			Command = TEXT("");
+			if( !*S )
+				break;
+		}
+	}
+	unguard;
+}
+
+//
 // Start the current mode at the current camera.
 //
 void FBenchmark::BeginMode( UViewport* Viewport )
 {
 	guard(FBenchmark::BeginMode);
-	if( NumModes>1 )
-	{
-		FStringOutputDevice Said;
-		Viewport->RenDev->Exec( GBenchmarkModes[iMode].Command, Said );
-	}
+	SetMode( Viewport, Modes(iMode) );
+	Twin = Traces ? FindMode( GBenchmarkModes[Modes(iMode)].Twin ) : INDEX_NONE;
 	ModeFrame = 0;
 	FrameMs.Empty();
 	GpuMs.Empty();
+	BuildMs.Empty();
+	WaitMs.Empty();
 	Stats[0] = 0;
 	unguard;
 }
@@ -185,22 +267,17 @@ static FLOAT PartOf( const TArray<FLOAT>& Sorted, FLOAT P )
 {
 	return Sorted.Num() ? Sorted( Clamp<INT>( appFloor(P * Sorted.Num()), 0, Sorted.Num()-1 ) ) : 0.f;
 }
-
-// How many pixels of two pictures differ in red, green or blue, and by how
-// many levels at the most.
-static INT PixelsDiffer( const TArray<FColor>& A, const TArray<FColor>& B, INT& MaxDelta )
+static void SortTimes( TArray<FLOAT>& Times )
 {
-	MaxDelta = 0;
-	if( A.Num()!=B.Num() )
-		return Max( A.Num(), B.Num() );
-	INT Count = 0;
-	for( INT i=0; i<A.Num(); i++ )
-	{
-		INT Delta = Max( Abs((INT)A(i).R - (INT)B(i).R), Max( Abs((INT)A(i).G - (INT)B(i).G), Abs((INT)A(i).B - (INT)B(i).B) ) );
-		Count	+= Delta!=0;
-		MaxDelta = Max( MaxDelta, Delta );
-	}
-	return Count;
+	if( Times.Num() )
+		std::sort( &Times(0), &Times(0) + Times.Num() );
+}
+
+// Whether two pixels differ in red, green or blue, and by how many levels
+// at the most.
+static INT PixelDelta( FColor A, FColor B )
+{
+	return Max( Abs((INT)A.R - (INT)B.R), Max( Abs((INT)A.G - (INT)B.G), Abs((INT)A.B - (INT)B.B) ) );
 }
 
 //
@@ -210,42 +287,102 @@ static INT PixelsDiffer( const TArray<FColor>& A, const TArray<FColor>& B, INT& 
 void FBenchmark::EndMode( ULevel* Level )
 {
 	guard(FBenchmark::EndMode);
-	const FBenchmarkMode& Mode = GBenchmarkModes[iMode];
-	if( FrameMs.Num() )
-		std::sort( &FrameMs(0), &FrameMs(0) + FrameMs.Num() );
-	if( GpuMs.Num() )
-		std::sort( &GpuMs(0), &GpuMs(0) + GpuMs.Num() );
+	const FBenchmarkMode& Mode = GBenchmarkModes[Modes(iMode)];
+	const TCHAR* Map	= Level->GetOuter()->GetName();
+	const TCHAR* Camera	= Cameras(iCamera).Name;
+	SortTimes( FrameMs );
+	SortTimes( GpuMs );
+	SortTimes( BuildMs );
+	SortTimes( WaitMs );
 	FString Line = FString::Printf
 	(
 		TEXT("Benchmark: map=%s camera=%s mode=%s frames=%i ms=%.3f min=%.3f med=%.3f p99=%.3f max=%.3f"),
-		Level->GetOuter()->GetName(), Cameras(iCamera).Name, NumModes>1 ? Mode.Name : TEXT("plain"), FrameMs.Num(),
+		Map, Camera, Traces ? Mode.Name : TEXT("plain"), FrameMs.Num(),
 		MeanOf(FrameMs), PartOf(FrameMs, 0.f), PartOf(FrameMs, 0.5f), PartOf(FrameMs, 0.99f), PartOf(FrameMs, 1.f)
 	);
 	if( GpuMs.Num() )
-		Line += FString::Printf( TEXT(" gpu=%.3f gpumed=%.3f"), MeanOf(GpuMs), PartOf(GpuMs, 0.5f) );
+		Line += FString::Printf( TEXT(" gpu=%.3f gpumed=%.3f build=%.3f wait=%.3f"), MeanOf(GpuMs), PartOf(GpuMs, 0.5f), PartOf(BuildMs, 0.5f), PartOf(WaitMs, 0.5f) );
 	else
-		Line += TEXT(" gpu=- gpumed=-");
+		Line += TEXT(" gpu=- gpumed=- build=- wait=-");
 
-	// Against the mode whose picture it should draw, and against itself a
-	// frame on.
-	INT Delta = 0, NoiseDelta = 0;
-	if( NumModes>1 && Mode.Same!=INDEX_NONE && ReferenceMode==Mode.Same )
+	// The pictures: the pixels that changed by themselves, in the mode's
+	// two frames or its twin's, and of the others those that aren't the
+	// twin's.
+	INT Num = Own[0].Num();
+	UBOOL Compared = Twin!=INDEX_NONE && Num && Own[1].Num()==Num && Other[0].Num()==Num && Other[1].Num()==Num;
+	INT Moving = 0, Differ = 0, Delta = 0;
+	INT Lo[2] = { ShotX, ShotY }, Hi[2] = { -1, -1 };
+	FString Samples;
+	INT Step = 1, Sampled = 0;
+	for( INT Pass=0; Pass<2; Pass++ )
 	{
-		INT Differ = PixelsDiffer( Shot, Reference, Delta );
-		Line += FString::Printf( TEXT(" differ=%i delta=%i"), Differ, Delta );
+		// The second pass gives a few of the differing pixels, spread
+		// over them all.
+		if( Pass==1 )
+		{
+			if( !Differ )
+				break;
+			Step = Max( Differ / BENCH_SAMPLES, 1 );
+		}
+		INT Seen = 0;
+		for( INT i=0; i<Num && Own[1].Num()==Num; i++ )
+		{
+			UBOOL Moves = PixelDelta( Own[0](i), Own[1](i) )!=0 || (Compared && PixelDelta( Other[0](i), Other[1](i) )!=0);
+			INT D = (Compared && !Moves) ? PixelDelta( Own[0](i), Other[0](i) ) : 0;
+			if( Pass==0 )
+			{
+				Moving += Moves;
+				if( D )
+				{
+					INT X = i % ShotX, Y = i / ShotX;
+					Differ++;
+					Delta = Max( Delta, D );
+					Lo[0] = Min( Lo[0], X ); Hi[0] = Max( Hi[0], X );
+					Lo[1] = Min( Lo[1], Y ); Hi[1] = Max( Hi[1], Y );
+				}
+			}
+			else if( D && (Seen++ % Step)==0 && Sampled<BENCH_SAMPLES )
+			{
+				FColor A = Other[0](i), B = Own[0](i);
+				Samples += FString::Printf( TEXT(" %i,%i:%02x%02x%02x>%02x%02x%02x"), i % ShotX, i / ShotX, A.R, A.G, A.B, B.R, B.G, B.B );
+				Sampled++;
+			}
+		}
 	}
-	else Line += TEXT(" differ=- delta=-");
-	Line += FString::Printf( TEXT(" noise=%i stats: %s"), PixelsDiffer( Shot, Shot2, NoiseDelta ), Stats );
+	if( Compared )
+		Line += FString::Printf( TEXT(" differ=%i delta=%i"), Differ, Delta );
+	else
+		Line += TEXT(" differ=- delta=-");
+	Line += FString::Printf( TEXT(" moving=%i stats: %s"), Moving, Stats );
 	debugf( TEXT("%s"), *Line );
 	Results++;
-	ExchangeArray( Reference, Shot );
-	ReferenceMode = iMode;
+
+	// Where they differ, and the two pictures, for the first few.
+	if( Differ )
+	{
+		const TCHAR* TwinName = GBenchmarkModes[Twin].Name;
+		FString Wrote;
+		if( Pictures<MaxPictures )
+		{
+			static const TCHAR* Folder = TEXT("..") PATH_SEPARATOR TEXT("Benchmark");
+			GFileManager->MakeDirectory( Folder );
+			FString Base = FString::Printf( TEXT("%s") PATH_SEPARATOR TEXT("%s_%s_%s"), Folder, Map, Camera, Mode.Name );
+			if
+			(	UViewport::WritePng( *(Base + TEXT(".png")), &Own[0](0), ShotX, ShotY )
+			&&	UViewport::WritePng( *(Base + TEXT(".twin.png")), &Other[0](0), ShotX, ShotY ) )
+			{
+				Wrote = FString::Printf( TEXT(" pictures=Benchmark/%s_%s_%s.png,.twin.png"), Map, Camera, Mode.Name );
+				Pictures++;
+			}
+		}
+		debugf( TEXT("Benchmark: differ map=%s camera=%s mode=%s twin=%s box=%i,%i-%i,%i%s pixels:%s"),
+			Map, Camera, Mode.Name, TwinName, Lo[0], Lo[1], Hi[0], Hi[1], *Wrote, *Samples );
+	}
 
 	// What comes next.
-	if( ++iMode>=NumModes )
+	if( ++iMode>=Modes.Num() )
 	{
 		iMode = 0;
-		ReferenceMode = INDEX_NONE;
 		iCamera++;
 	}
 	unguard;
@@ -265,13 +402,25 @@ void FBenchmark::EndFrame( UEngine* Engine, UViewport* Viewport, ULevel* Level )
 	StateFrames++;
 	if( State==BENCH_Start )
 	{
-		// Once the game is up, with whatever level it starts on.
+		// Once the game is up, with whatever level it starts on: the modes
+		// of the run, all of them or those asked for; one, whatever it is
+		// called, if the device traces no rays.
 		if( Level && StateFrames>=5 )
 		{
-			NumModes = Viewport->RenDev->TracesShadows() ? ARRAY_COUNT(GBenchmarkModes) : 1;
+			Traces = Viewport->RenDev->TracesShadows();
+			for( INT i=0; i<ARRAY_COUNT(GBenchmarkModes); i++ )
+			{
+				UBOOL Wanted = !ModeNames.Num();
+				for( INT j=0; j<ModeNames.Num(); j++ )
+					Wanted |= appStricmp( *ModeNames(j), GBenchmarkModes[i].Name )==0;
+				if( Wanted && (Traces || !Modes.Num()) )
+					Modes.AddItem( i );
+			}
+			if( !Modes.Num() )
+				Modes.AddItem( 0 );
 			debugf( TEXT("Benchmark: %s, %ix%i%s, %s"), Viewport->RenDev->GetClass()->GetPathName(), Viewport->SizeX, Viewport->SizeY,
 				Viewport->IsFullscreen() ? TEXT(" full screen") : TEXT(""),
-				NumModes>1 ? TEXT("every ray tracing mode") : TEXT("without ray tracing, which the device hasn't") );
+				Traces ? *FString::Printf( TEXT("%i ray tracing modes"), Modes.Num() ) : TEXT("without ray tracing, which the device hasn't") );
 			NextMap( Engine, Viewport, Level );
 		}
 	}
@@ -302,7 +451,6 @@ void FBenchmark::EndFrame( UEngine* Engine, UViewport* Viewport, ULevel* Level )
 			{
 				State	= BENCH_Measure;
 				iCamera	= iMode = 0;
-				ReferenceMode = INDEX_NONE;
 				BeginMode( Viewport );
 			}
 		}
@@ -318,29 +466,58 @@ void FBenchmark::EndFrame( UEngine* Engine, UViewport* Viewport, ULevel* Level )
 		// Nothing moves while the modes are compared.
 		Level->GetLevelInfo()->Pauser = TEXT("Benchmark");
 		ModeFrame++;
-		if( ModeFrame>WarmFrames && ModeFrame<=WarmFrames+Frames )
+		INT Picture = ModeFrame - (WarmFrames + Frames);
+		if( ModeFrame>WarmFrames && Picture<=0 )
 		{
 			FrameMs.AddItem( (FLOAT)(FrameTime * 1000.0) );
-			FStringOutputDevice Gpu;
-			Viewport->RenDev->Exec( TEXT("GetGpuTime"), Gpu );
-			if( Gpu.Len() )
-				GpuMs.AddItem( appAtof(*Gpu) );
-			if( ModeFrame==WarmFrames+Frames )
+			FStringOutputDevice Said;
+			Viewport->RenDev->Exec( TEXT("GetGpuTime"), Said );
+			if( Said.Len() )
+			{
+				const TCHAR* S = *Said;
+				GpuMs.AddItem( appAtof(S) );
+				S = appStrchr( S, ' ' );
+				BuildMs.AddItem( S ? appAtof(S+1) : 0.f );
+				S = S ? appStrchr( S+1, ' ' ) : NULL;
+				WaitMs.AddItem( S ? appAtof(S+1) : 0.f );
+			}
+			if( Picture==0 )
+			{
+				// The pictures come next: the twin's first, if it has one.
 				Viewport->RenDev->GetStats( Stats );
+				if( Twin!=INDEX_NONE )
+					SetMode( Viewport, Twin );
+			}
 		}
-		else if( ModeFrame>WarmFrames+Frames )
+		else if( Picture>0 )
 		{
-			TArray<FColor>& Pixels = ModeFrame==WarmFrames+Frames+1 ? Shot : Shot2;
+			// With a twin: its frame, the mode's, its second, the mode's
+			// second. Without: the mode's two.
+			UBOOL Twins	= Twin!=INDEX_NONE;
+			UBOOL Mine	= !Twins || (Picture & 1)==0;
+			INT Which	= Twins ? (Picture-1)/2 : Picture-1;
+			TArray<FColor>& Pixels = Mine ? Own[Which] : Other[Which];
+			ShotX = Viewport->SizeX;
+			ShotY = Viewport->SizeY;
 			Pixels.Empty();
-			Pixels.Add( Viewport->SizeX * Viewport->SizeY );
+			Pixels.Add( ShotX * ShotY );
 			Viewport->RenDev->ReadPixels( &Pixels(0), 32 );
-			if( ModeFrame==WarmFrames+Frames+2 )
+			if( Picture<(Twins ? 4 : 2) )
+			{
+				if( Twins )
+					SetMode( Viewport, Mine ? Twin : Modes(iMode) );
+			}
+			else
 			{
 				EndMode( Level );
+				Own[0].Empty(); Own[1].Empty(); Other[0].Empty(); Other[1].Empty();
 				if( iCamera<Cameras.Num() )
 					BeginMode( Viewport );
 				else
+				{
+					SetMode( Viewport, Modes(0) );
 					NextMap( Engine, Viewport, Level );
+				}
 			}
 		}
 	}

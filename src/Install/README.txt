@@ -190,20 +190,23 @@ goes to eight maps, stands at four places on each with the game paused,
 and times its frames there, without waiting for the display. It uses the
 Vulkan device, whichever one you play with, at your settings' size. On a
 graphics card that traces rays it times every ray tracing mode, whatever
-your settings say, each one twice: as the game traces it, and with the
-rays the game leaves out because they can't change the picture, and it
-checks that the two pictures are the same. It takes a few minutes. None
-of your settings change.
+your settings say, each one several ways: as the game traces it, with the
+rays the game leaves out because they can't change the picture, and with
+other ways of going about it that should draw the same picture, and it
+checks that they do. It takes about ten minutes. None of your settings
+change.
 
 The results are in System/Benchmark.log, one "Benchmark:" line for each
 place and mode, with the same account of your system that DS9.log has.
-That is the file to send with a report of how the game runs.
+Where two ways drew different pictures, the first few pairs of them are
+in the Benchmark folder, beside System. Those are what to send with a
+report of how the game runs.
 
 After -benchmark, BENCHMAPS=M01_SiskoL1A,M04_WorfL1b picks the maps,
 BENCHCAMERAS=2 how many places on each, BENCHFRAMES=300 how many frames
-each measurement times (120 unless you say), and
-BENCHDEVICE=D3D12Drv.D3D12RenderDevice measures the Direct3D 12 device
-instead, which traces no rays.
+each measurement times (120 unless you say), BENCHMODES=off,full which
+modes, and BENCHDEVICE=D3D12Drv.D3D12RenderDevice measures the Direct3D
+12 device instead, which traces no rays.
 
 When something goes wrong
 -------------------------

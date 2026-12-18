@@ -380,9 +380,14 @@ enum ETraceDebug
 	TRACEDEBUG_Rays,	// How many rays each pixel of a light map or a mesh traces: black for none, and a step brighter for each.
 };
 
-// With the view, in what the shaders are told: RTMODE's EVERYRAY, which has
-// them trace the rays that can't change a pixel as well (PLAN.md M91, M92).
-#define TRACEDEBUG_EveryRay	0x100
+// With the view, in what the shaders are told, for measuring (RTMODE,
+// PLAN.md M92, M93): EVERYRAY has them trace the rays that can't change a
+// pixel as well (M91); OBJECTFIRST, a light's ray against movers and meshes
+// always before the Bsp's, as M91 had it; NORAYS, no ray at all, each
+// answering that nothing was in its way.
+#define TRACEDEBUG_EveryRay		0x100
+#define TRACEDEBUG_ObjectFirst	0x200
+#define TRACEDEBUG_NoRays		0x400
 
 // The most lights a surface's shadows are traced from: the strongest of its
 // light map's. Each pixel traces the four strongest of these where it is.
@@ -602,9 +607,15 @@ public:
 	FTraceScene		Trace;
 	BYTE			TraceDebug;			// ETraceDebug, from the RTDEBUG command.
 	UBOOL			TraceMuted;			// RTMODE OFF: nothing is traced, though the device could.
-	UBOOL			TraceEveryRay;		// RTMODE's EVERYRAY: the rays that can't change a pixel are traced as well.
+	DWORD			TraceFlags;			// RTMODE's EVERYRAY, OBJECTFIRST and NORAYS, as TRACEDEBUG_ bits.
+	UBOOL			TraceInHostMemory;	// RTOPT HOSTMEM: what the shaders that trace read is in the system's memory, as before M93, not the card's.
+	UBOOL			TraceFastTrace;		// RTOPT FASTTRACE: the top level is built to be traced fast rather than built fast.
+	UBOOL			TraceRebuild;		// RTOPT REBUILD: every acceleration structure of a frame is built or refitted, changed or not, as before M93.
+	UBOOL			TraceOptsChanged;	// An RTOPT changed: the device makes what depends on it again before its next frame.
 	FLOAT			TraceBounce;		// RayTracedBounce as the settings have it, which RTMODE FULL puts back.
 	FLOAT			FrameGpuMs;			// How long the last finished frame's commands took the GPU, in milliseconds; less than 0 if the device can't say.
+	FLOAT			FrameBuildMs;		// How much of that went before its drawing: its uploads, and the acceleration structures' builds.
+	FLOAT			FrameWaitMs;		// How long the CPU waited for that frame to finish before it could start the next.
 	QWORD			ShadowData;			// What the device gave for the shadows of the light map or mesh being drawn, or 0.
 	DWORD			ShadowKind;			// SCENE_Shadows or SCENE_MeshShadows, which ShadowData is for.
 	UBOOL			OverbrightDraw;		// The vertices being drawn have light past full in Over (PLAN.md M82).

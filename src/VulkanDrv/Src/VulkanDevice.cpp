@@ -500,6 +500,7 @@ UBOOL UVulkanRenderDevice::CreateDevice()
 	QueryInfo.queryCount	= 3;
 	TimeQueries	 = VK_NULL_HANDLE;
 	TimedUploads = 0;
+	StreamMemory = 0;
 	if( TimeBits && Props.limits.timestampPeriod>0.f && vkCreateQueryPool( Device, &QueryInfo, NULL, &TimeQueries )==VK_SUCCESS )
 	{
 		TimeScale = Props.limits.timestampPeriod * 1.e-6;
@@ -769,15 +770,21 @@ void UVulkanRenderDevice::WaitForFrame()
 {
 	if( FrameSubmitted )
 	{
+		DOUBLE WaitStart = appRealSeconds();
 		vkWaitForFences( Device, 1, &FrameFence, VK_TRUE, UINT64_MAX );
 		vkResetFences( Device, 1, &FrameFence );
+		FrameWaitMs = (FLOAT)( (appRealSeconds() - WaitStart) * 1000.0 );
 
-		// How long it took the GPU, from its first command to its last.
+		// How long it took the GPU, from its first command to its last, and
+		// how much of that went before its drawing.
 		QWORD Times[3] = { 0, 0, 0 };
 		if
 		(	TimeQueries
 		&&	vkGetQueryPoolResults( Device, TimeQueries, 0, TimedUploads ? 3 : 2, sizeof(Times), Times, sizeof(Times[0]), VK_QUERY_RESULT_64_BIT )==VK_SUCCESS )
-			FrameGpuMs = (FLOAT)( ((Times[1] - Times[TimedUploads ? 2 : 0]) & TimeMask) * TimeScale );
+		{
+			FrameGpuMs	 = (FLOAT)( ((Times[1] - Times[TimedUploads ? 2 : 0]) & TimeMask) * TimeScale );
+			FrameBuildMs = TimedUploads ? (FLOAT)( ((Times[0] - Times[2]) & TimeMask) * TimeScale ) : 0.f;
+		}
 		vkResetCommandPool( Device, CommandPool, 0 );
 		FrameSubmitted = 0;
 		FreeStream();
@@ -1282,12 +1289,26 @@ BYTE* UVulkanRenderDevice::AllocateStream( DWORD Size, DWORD Alignment, VkBuffer
 	if( RayTracing )
 		Info.usage |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT|VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR|VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
 	VmaAllocationCreateInfo AllocInfo = {};
-	AllocInfo.usage			= VMA_MEMORY_USAGE_AUTO;
+
+	// With ray tracing, the shaders read the frame's records, lights and
+	// tables from it at every pixel and every ray: it is in the card's own
+	// memory if the CPU can write that, which a card apart from the
+	// system's reads much faster than the system's (PLAN.md M93). It is
+	// only ever written here, never read back.
+	AllocInfo.usage			= RayTracing && !TraceInHostMemory ? VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE : VMA_MEMORY_USAGE_AUTO;
 	AllocInfo.flags			= VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT|VMA_ALLOCATION_CREATE_MAPPED_BIT;
 	AllocInfo.requiredFlags	= VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
 	VmaAllocationInfo Result;
 	if( !Check( vmaCreateBuffer(Allocator, &Info, &AllocInfo, &Chunk.Buffer, &Chunk.Allocation, &Result), TEXT("vmaCreateBuffer") ) )
 		appErrorf( TEXT("Vulkan: out of memory for a frame") );
+	VkMemoryPropertyFlags Memory = 0;
+	vmaGetAllocationMemoryProperties( Allocator, Chunk.Allocation, &Memory );
+	if( RayTracing && StreamMemory!=(DWORD)Memory+1 )
+	{
+		StreamMemory = (DWORD)Memory + 1;
+		debugf( NAME_Init, TEXT("Vulkan: the frame's memory is %s (memory type %i)"),
+			(Memory & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) ? TEXT("the graphics card's") : TEXT("the system's"), (INT)Result.memoryType );
+	}
 	Chunk.Data	= (BYTE*)Result.pMappedData;
 	Chunk.Used	= Size;
 	if( RayTracing )
@@ -1476,6 +1497,8 @@ void UVulkanRenderDevice::BeginFrame( FPlane ScreenClear )
 {
 	guard(UVulkanRenderDevice::BeginFrame);
 	WaitForFrame();
+	if( TraceOptsChanged && !Uploading )
+		ApplyTraceOptions();
 	if( !ColorImage || FrameX!=Viewport->SizeX || FrameY!=Viewport->SizeY )
 	{
 		WaitIdle();
