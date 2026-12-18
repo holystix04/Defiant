@@ -462,15 +462,19 @@ UBOOL UVulkanRenderDevice::CreateDevice()
 		return 0;
 	}
 
-	// Commands and their synchronization. The frame's buffers are reset with
-	// the pool, once the frame is done; ReadFrame resets its own on its own,
-	// which the pool must allow.
+	// Commands and their synchronization. Each of a frame's two sets has a
+	// pool, whose buffers are reset with it once its frame is done;
+	// ReadFrame resets its own buffer on its own, which its pool must allow.
 	VkCommandPoolCreateInfo PoolInfo = { VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO };
-	PoolInfo.flags				= VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
-	PoolInfo.queueFamilyIndex	= QueueFamily;
-	if( !Check( vkCreateCommandPool(Device, &PoolInfo, NULL, &CommandPool), TEXT("vkCreateCommandPool") ) )
+	PoolInfo.queueFamilyIndex = QueueFamily;
+	if
+	(	!Check( vkCreateCommandPool(Device, &PoolInfo, NULL, &CommandPool), TEXT("vkCreateCommandPool") )
+	||	!Check( vkCreateCommandPool(Device, &PoolInfo, NULL, &FlightCommandPool), TEXT("vkCreateCommandPool") ) )
 		return 0;
-	VkCommandBuffer Buffers[3];
+	PoolInfo.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+	if( !Check( vkCreateCommandPool(Device, &PoolInfo, NULL, &OneTimePool), TEXT("vkCreateCommandPool") ) )
+		return 0;
+	VkCommandBuffer Buffers[2];
 	VkCommandBufferAllocateInfo BufferInfo = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO };
 	BufferInfo.commandPool			= CommandPool;
 	BufferInfo.level				= VK_COMMAND_BUFFER_LEVEL_PRIMARY;
@@ -479,7 +483,16 @@ UBOOL UVulkanRenderDevice::CreateDevice()
 		return 0;
 	DrawCommands	= Buffers[0];
 	UploadCommands	= Buffers[1];
-	OneTimeCommands	= Buffers[2];
+	BufferInfo.commandPool = FlightCommandPool;
+	if( !Check( vkAllocateCommandBuffers(Device, &BufferInfo, Buffers), TEXT("vkAllocateCommandBuffers") ) )
+		return 0;
+	FlightDrawCommands		= Buffers[0];
+	FlightUploadCommands	= Buffers[1];
+	BufferInfo.commandPool			= OneTimePool;
+	BufferInfo.commandBufferCount	= 1;
+	if( !Check( vkAllocateCommandBuffers(Device, &BufferInfo, &OneTimeCommands), TEXT("vkAllocateCommandBuffers") ) )
+		return 0;
+	RetiredAtSubmit = RetiredAtSubmitAccels = 0;
 	VkFenceCreateInfo FenceInfo = { VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
 	VkSemaphoreCreateInfo SemaphoreInfo = { VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
 	if
@@ -697,10 +710,13 @@ void UVulkanRenderDevice::StopDevice()
 		ReleaseTextures();
 		DestroySwapchain();
 		DestroyFrameImages();
-		FreeStream();
 		for( INT i=0; i<Stream.Num(); i++ )
 			vmaDestroyBuffer( Allocator, Stream(i).Buffer, Stream(i).Allocation );
+		for( INT i=0; i<FlightStream.Num(); i++ )
+			vmaDestroyBuffer( Allocator, FlightStream(i).Buffer, FlightStream(i).Allocation );
 		Stream.Empty();
+		FlightStream.Empty();
+		StreamChunk = 0;
 		for( TMap<DWORD,VkPipeline>::TIterator It(ScenePipelines); It; ++It )
 			vkDestroyPipeline( Device, It.Value(), NULL );
 		ScenePipelines.Empty();
@@ -740,6 +756,10 @@ void UVulkanRenderDevice::StopDevice()
 			vkDestroyQueryPool( Device, TimeQueries, NULL );
 		if( CommandPool )
 			vkDestroyCommandPool( Device, CommandPool, NULL );
+		if( FlightCommandPool )
+			vkDestroyCommandPool( Device, FlightCommandPool, NULL );
+		if( OneTimePool )
+			vkDestroyCommandPool( Device, OneTimePool, NULL );
 		if( Allocator )
 			vmaDestroyAllocator( Allocator );
 		vkDestroyDevice( Device, NULL );
@@ -751,7 +771,7 @@ void UVulkanRenderDevice::StopDevice()
 
 	// All of it is gone.
 	Instance = VK_NULL_HANDLE; WindowSurface = VK_NULL_HANDLE; PhysicalDevice = VK_NULL_HANDLE; Device = VK_NULL_HANDLE;
-	Allocator = NULL; CommandPool = VK_NULL_HANDLE; FrameFence = VK_NULL_HANDLE; AcquireSemaphore = VK_NULL_HANDLE;
+	Allocator = NULL; CommandPool = FlightCommandPool = OneTimePool = VK_NULL_HANDLE; FrameFence = VK_NULL_HANDLE; AcquireSemaphore = VK_NULL_HANDLE;
 	TimeQueries = VK_NULL_HANDLE;
 	TextureSetLayout = VK_NULL_HANDLE; SceneLayout = VK_NULL_HANDLE; PresentLayout = VK_NULL_HANDLE; TraceSetLayout = VK_NULL_HANDLE;
 	SceneVert = SceneFrag = PresentVert = PresentFrag = VK_NULL_HANDLE;
@@ -785,10 +805,17 @@ void UVulkanRenderDevice::WaitForFrame()
 			FrameGpuMs	 = (FLOAT)( ((Times[1] - Times[TimedUploads ? 2 : 0]) & TimeMask) * TimeScale );
 			FrameBuildMs = TimedUploads ? (FLOAT)( ((Times[0] - Times[2]) & TimeMask) * TimeScale ) : 0.f;
 		}
-		vkResetCommandPool( Device, CommandPool, 0 );
+
+		// Its set can be recorded again, and the textures taken out of the
+		// cache before it was submitted can go, with the acceleration
+		// structures let go of by then. (Those since may be in the frame
+		// being recorded.)
+		vkResetCommandPool( Device, FlightCommandPool, 0 );
 		FrameSubmitted = 0;
 		FreeStream();
-		RetireTextures();
+		RetireTextures( RetiredAtSubmit );
+		ReleaseRetired( RetiredAtSubmitAccels );
+		RetiredAtSubmit = RetiredAtSubmitAccels = 0;
 	}
 }
 
@@ -1056,7 +1083,7 @@ VkPipeline UVulkanRenderDevice::GetScenePipeline( DWORD Key )
 	ShaderStages[0].module	= SceneVert;
 	ShaderStages[0].pName		= "main";
 	ShaderStages[1].stage		= VK_SHADER_STAGE_FRAGMENT_BIT;
-	ShaderStages[1].module	= (Key & PIPELINE_Traced) && SceneTraceFrag ? SceneTraceFrag : SceneFrag;
+	ShaderStages[1].module	= (Key & PIPELINE_Traced) && SceneTraceFrag ? ((Key & PIPELINE_TracedEach) ? SceneTraceEachFrag : SceneTraceFrag) : SceneFrag;
 	ShaderStages[1].pName		= "main";
 
 	VkVertexInputBindingDescription VertexBinding = { 0, sizeof(FHardwareVertex), VK_VERTEX_INPUT_RATE_VERTEX };
@@ -1145,7 +1172,8 @@ VkPipeline UVulkanRenderDevice::GetScenePipeline( DWORD Key )
 	if( !Check( vkCreateGraphicsPipelines(Device, PipelineCache, 1, &Info, NULL, &Pipeline), TEXT("vkCreateGraphicsPipelines") ) )
 		appErrorf( TEXT("Vulkan: can't make a pipeline") );
 	ScenePipelines.Set( Key, Pipeline );
-	NotePipeline( Key );
+	if( !(Key & PIPELINE_TracedEach) )
+		NotePipeline( Key );
 	return Pipeline;
 	unguard;
 }
@@ -1327,13 +1355,12 @@ BYTE* UVulkanRenderDevice::AllocateStream( DWORD Size, DWORD Alignment, VkBuffer
 }
 
 //
-// The frame that used the memory is done with it.
+// The frame in flight is done with its memory.
 //
 void UVulkanRenderDevice::FreeStream()
 {
-	for( INT i=0; i<Stream.Num(); i++ )
-		Stream(i).Used = 0;
-	StreamChunk = 0;
+	for( INT i=0; i<FlightStream.Num(); i++ )
+		FlightStream(i).Used = 0;
 }
 
 /*-----------------------------------------------------------------------------
@@ -1388,9 +1415,6 @@ void UVulkanRenderDevice::BeginUploads()
 {
 	if( !Uploading )
 	{
-		// The memory the uploads use must be free of the last frame.
-		if( !InFrame )
-			WaitForFrame();
 		VkCommandBufferBeginInfo Begin = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
 		Begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
 		vkBeginCommandBuffer( UploadCommands, &Begin );
@@ -1495,7 +1519,12 @@ void UVulkanRenderDevice::DestroyTexture( FHardwareTexture* InTex )
 void UVulkanRenderDevice::BeginFrame( FPlane ScreenClear )
 {
 	guard(UVulkanRenderDevice::BeginFrame);
-	WaitForFrame();
+
+	// The device may still be drawing the last frame while this one is
+	// recorded, in the other set of commands and memory: EndFrame waits for
+	// it. (PLAN.md M93; RTOPT ONEFRAME waits here, as it was.)
+	if( TraceOneFrame )
+		WaitForFrame();
 	if( !ColorImage || FrameX!=Viewport->SizeX || FrameY!=Viewport->SizeY )
 	{
 		WaitIdle();
@@ -1601,6 +1630,11 @@ void UVulkanRenderDevice::EndFrame( UBOOL Blit )
 	guard(UVulkanRenderDevice::EndFrame);
 	IssueDraws();
 	vkCmdEndRendering( DrawCommands );
+
+	// The frame is recorded but for showing it. The one before must be done
+	// before this one is submitted: there is one fence and one clock, and
+	// the set this one leaves free is the next one's.
+	WaitForFrame();
 
 	// An image of the swapchain to show it on, unless the window is
 	// minimized.
@@ -1717,7 +1751,17 @@ void UVulkanRenderDevice::EndFrame( UBOOL Blit )
 	VkResult Result = vkQueueSubmit2( Queue, 1, &Submit, FrameFence );
 	if( Result!=VK_SUCCESS )
 		appErrorf( TEXT("Vulkan: the frame failed (%i)"), (INT)Result );
-	FrameSubmitted = 1;
+	FrameSubmitted			= 1;
+	RetiredAtSubmit			= RetiredTextures.Num();
+	RetiredAtSubmitAccels	= RetiredAccels.Num();
+
+	// The sets change places: the next frame is recorded in the one the
+	// frame before this one had.
+	Exchange( CommandPool, FlightCommandPool );
+	Exchange( DrawCommands, FlightDrawCommands );
+	Exchange( UploadCommands, FlightUploadCommands );
+	ExchangeArray( Stream, FlightStream );
+	StreamChunk = 0;
 
 	// Shown.
 	if( ImageIndex!=NO_IMAGE )

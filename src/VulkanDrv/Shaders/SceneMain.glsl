@@ -51,6 +51,12 @@ void main()
 	vec4 Lit = Diffuse;
 	if( PastFull && (C.Flags & SCENE_Overbright)!=0u )
 		Lit.rgb += Over.rgb;
+
+	// Never less than no light. With multisampling, a pixel whose centre
+	// lies outside a triangle that covers some of its samples gets the
+	// vertices' light carried on past the triangle's edge, which at the edge
+	// of a small, dark one goes below nothing; past full, such light came
+	// out as bright specks, RollOff's square of it (PLAN.md M82, M93).
 	Lit.rgb = max( Lit.rgb, vec3(0.0) );
 	vec4 Color = Lit;
 	if( (C.Flags & SCENE_Texture0)!=0u )
@@ -77,10 +83,20 @@ void main()
 		Kept = Kept || Shared;
 		if( (C.Flags & SCENE_Shadows)!=0u && Kept )
 		{
+#ifdef QUERY_EACH
 			if( (C.Flags & SCENE_Texture1)!=0u )
 				Texel1.rgb = Shadowed( Texel1.rgb );
 			else
 				Texel.rgb = Shadowed( Texel.rgb );
+#else
+			// (Called in one place, so that the shader has it once.)
+			bool Stage1 = (C.Flags & SCENE_Texture1)!=0u;
+			vec3 Traced = Shadowed( Stage1 ? Texel1.rgb : Texel.rgb );
+			if( Stage1 )
+				Texel1.rgb = Traced;
+			else
+				Texel.rgb = Traced;
+#endif
 		}
 		if( (C.Flags & SCENE_MeshShadows)!=0u && Kept )
 			Lit.rgb = MeshShadowed( Lit.rgb, TraceShares, TraceShort );

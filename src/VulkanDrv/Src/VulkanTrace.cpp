@@ -49,6 +49,7 @@
 // (cmake/vulkan.cmake).
 #include "SpvTraceDebugFrag.h"
 #include "SpvSceneTraceFrag.h"
+#include "SpvSceneTraceEachFrag.h"
 
 // Instances' masks, by which a ray leaves out a kind: shadow rays from
 // static lights to the Bsp test only movers and meshes, since the light
@@ -380,6 +381,10 @@ static void TopLevelGeometry( VkDeviceAddress InstanceAddress, VkAccelerationStr
 	Geometry.geometry.instances.data.deviceAddress	= InstanceAddress;
 	Info = { VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR };
 	Info.type			= VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR;
+
+	// Built to be traced fast, though it is built far more often than a
+	// bottom level: on the owner's GPU the build takes no longer for it,
+	// and a frame with everything on takes the GPU 3% less (PLAN.md M93).
 	Info.flags			= VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR;
 	Info.mode			= VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
 	Info.geometryCount	= 1;
@@ -432,8 +437,9 @@ UBOOL UVulkanRenderDevice::CreateTracing()
 	SceneShortLogged	= 0;
 	if( !TraceSetLayout )
 		return 0;
-	SceneTraceFrag = CreateShader( SpvSceneTraceFrag, sizeof(SpvSceneTraceFrag) );
-	if( !SceneTraceFrag )
+	SceneTraceFrag		= CreateShader( SpvSceneTraceFrag, sizeof(SpvSceneTraceFrag) );
+	SceneTraceEachFrag	= CreateShader( SpvSceneTraceEachFrag, sizeof(SpvSceneTraceEachFrag) );
+	if( !SceneTraceFrag || !SceneTraceEachFrag )
 		return 0;
 
 	// The set.
@@ -533,7 +539,9 @@ void UVulkanRenderDevice::DestroyTracing()
 	DestroyAccel( SceneAccel );
 	SceneCapacity = 0;
 	if( ScratchBuffer )
-		vmaDestroyBuffer( Allocator, ScratchBuffer, ScratchAllocation );
+		RetireBuffer( ScratchBuffer, ScratchAllocation );
+	ReleaseRetired();
+	RetiredAtSubmitAccels = 0;
 	ScratchBuffer		= VK_NULL_HANDLE;
 	ScratchAllocation	= NULL;
 	ScratchSize			= 0;
@@ -544,6 +552,8 @@ void UVulkanRenderDevice::DestroyTracing()
 		vkDestroyShaderModule( Device, TraceDebugFrag, NULL );
 	if( SceneTraceFrag )
 		vkDestroyShaderModule( Device, SceneTraceFrag, NULL );
+	if( SceneTraceEachFrag )
+		vkDestroyShaderModule( Device, SceneTraceEachFrag, NULL );
 	if( TraceDebugLayout )
 		vkDestroyPipelineLayout( Device, TraceDebugLayout, NULL );
 	if( TracePool )
@@ -551,6 +561,7 @@ void UVulkanRenderDevice::DestroyTracing()
 	TraceDebugPipeline	= VK_NULL_HANDLE;
 	TraceDebugFrag		= VK_NULL_HANDLE;
 	SceneTraceFrag		= VK_NULL_HANDLE;
+	SceneTraceEachFrag	= VK_NULL_HANDLE;
 	TraceDebugLayout	= VK_NULL_HANDLE;
 	TracePool			= VK_NULL_HANDLE;
 	TraceSet			= VK_NULL_HANDLE;
@@ -585,16 +596,44 @@ void UVulkanRenderDevice::CreateAccel( VkAccelerationStructureTypeKHR Type, VkDe
 }
 
 //
-// Lets go of an acceleration structure, if it was made. (No frame in flight
-// may use it.)
+// Lets go of an acceleration structure, if it was made. Not yet: the frame
+// in flight may trace it, and the one being recorded may have a build that
+// reads it. It goes when the frame being recorded is done (ReleaseRetired).
 //
 void UVulkanRenderDevice::DestroyAccel( FVulkanAccel& Accel )
 {
-	if( Accel.Handle )
-		vkDestroyAccelerationStructureKHR( Device, Accel.Handle, NULL );
-	if( Accel.Buffer )
-		vmaDestroyBuffer( Allocator, Accel.Buffer, Accel.Allocation );
+	if( Accel.Handle || Accel.Buffer )
+		RetiredAccels.AddItem( Accel );
 	appMemzero( &Accel, sizeof(Accel) );
+}
+
+//
+// Lets go of a buffer the shaders or the builds read, the same way.
+//
+void UVulkanRenderDevice::RetireBuffer( VkBuffer Buffer, VmaAllocation Allocation )
+{
+	FVulkanAccel Retired;
+	appMemzero( &Retired, sizeof(Retired) );
+	Retired.Buffer		= Buffer;
+	Retired.Allocation	= Allocation;
+	RetiredAccels.AddItem( Retired );
+}
+
+//
+// Destroys what was let go of, now that no frame uses it: all of it, or
+// the Count that were let go of first.
+//
+void UVulkanRenderDevice::ReleaseRetired( INT Count )
+{
+	Count = Min( Count, RetiredAccels.Num() );
+	for( INT i=0; i<Count; i++ )
+	{
+		if( RetiredAccels(i).Handle )
+			vkDestroyAccelerationStructureKHR( Device, RetiredAccels(i).Handle, NULL );
+		if( RetiredAccels(i).Buffer )
+			vmaDestroyBuffer( Allocator, RetiredAccels(i).Buffer, RetiredAccels(i).Allocation );
+	}
+	RetiredAccels.Remove( 0, Count );
 }
 
 //
@@ -620,12 +659,6 @@ void UVulkanRenderDevice::ReleaseTraceLevel()
 	guard(UVulkanRenderDevice::ReleaseTraceLevel);
 	if( !Device )
 		return;
-
-	// What was last built may be in the frame in flight. (Uploads being
-	// recorded outside a frame have waited for it already, and their memory
-	// must stay.)
-	if( !Uploading )
-		WaitForFrame();
 	DestroyAccel( WorldAccel );
 	DestroyAccel( WorldMaskedAccel );
 	for( INT i=0; i<MoverAccels.Num(); i++ )
@@ -638,12 +671,13 @@ void UVulkanRenderDevice::ReleaseTraceLevel()
 }
 
 //
-// Lets go of the masks' buffer. (No frame in flight may use it.)
+// Lets go of the masks' buffer, which the frame in flight's shaders may
+// read, as DestroyAccel does.
 //
 void UVulkanRenderDevice::ReleaseTraceMasks()
 {
 	if( MaskBuffer )
-		vmaDestroyBuffer( Allocator, MaskBuffer, MaskAllocation );
+		RetireBuffer( MaskBuffer, MaskAllocation );
 	MaskBuffer		= VK_NULL_HANDLE;
 	MaskAllocation	= NULL;
 	MaskAddress		= 0;
@@ -723,8 +757,7 @@ static void SetInstanceTris( FVulkanTraceInstance& T, VkDeviceAddress Tris, INT 
 
 //
 // Puts the level's masks in a buffer of their own, again if they changed:
-// one after another, each a whole number of 32-bit words. (No frame in
-// flight may use the last one.)
+// one after another, each a whole number of 32-bit words.
 //
 void UVulkanRenderDevice::UploadTraceMasks()
 {
@@ -764,8 +797,8 @@ void UVulkanRenderDevice::UploadTraceMasks()
 //
 // Makes the top level again, with room for twice Wanted instances (and at
 // least SCENE_MIN_CAPACITY), if it hasn't room for Wanted; the set that
-// traces it follows. (No frame in flight, nor any draw recorded in this one,
-// may use it.)
+// traces it follows, once the frame in flight, which is drawn with that
+// set, is done. (No draw recorded in this frame may use it.)
 //
 void UVulkanRenderDevice::GrowSceneAccel( INT Wanted )
 {
@@ -779,6 +812,7 @@ void UVulkanRenderDevice::GrowSceneAccel( INT Wanted )
 	VkAccelerationStructureBuildSizesInfoKHR Sizes = { VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR };
 	uint32_t Capacity = SceneCapacity;
 	vkGetAccelerationStructureBuildSizesKHR( Device, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &Info, &Capacity, &Sizes );
+	WaitForFrame();
 	DestroyAccel( SceneAccel );
 	CreateAccel( VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR, Sizes.accelerationStructureSize, SceneAccel );
 	SceneBuilt = INDEX_NONE;
@@ -1039,8 +1073,9 @@ void UVulkanRenderDevice::BuildTraceScene()
 	ScratchNeeded += AlignSize( SceneSizes.buildScratchSize, ScratchAlignment );
 	if( ScratchNeeded>ScratchSize )
 	{
+		// (The frame in flight's builds may still be using the old one.)
 		if( ScratchBuffer )
-			vmaDestroyBuffer( Allocator, ScratchBuffer, ScratchAllocation );
+			RetireBuffer( ScratchBuffer, ScratchAllocation );
 		ScratchSize = Max<VkDeviceSize>( ScratchNeeded, ScratchSize*2 );
 		VkBufferCreateInfo BufferInfo = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
 		BufferInfo.size		= ScratchSize;
@@ -1091,8 +1126,7 @@ void UVulkanRenderDevice::BuildTraceScene()
 //
 // The frame's first draw with shadows is coming: the top level it traces is
 // made now if it must be, with room for the instances the last frame had,
-// and the frame's lights and tables are given their place in its memory. (The last
-// frame is done: Lock waited for it.)
+// and the frame's lights and tables are given their place in its memory.
 //
 void UVulkanRenderDevice::StartTraceDraws()
 {

@@ -161,6 +161,8 @@ void UVulkanRenderDevice::IssueDraws()
 			D.Constants.Flags		&= ~(SCENE_Shadows|SCENE_SoftShadows);
 			D.Constants.TraceData[0] = D.Constants.TraceData[1] = 0;
 		}
+		if( TraceEachQuery && (D.PipelineKey & PIPELINE_Traced) )
+			D.PipelineKey |= PIPELINE_TracedEach;
 		VkPipeline Pipeline = GetScenePipeline( D.PipelineKey );
 		if( Pipeline!=BoundPipeline )
 			vkCmdBindPipeline( DrawCommands, VK_PIPELINE_BIND_POINT_GRAPHICS, Pipeline );

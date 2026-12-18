@@ -193,8 +193,8 @@ graphics card that traces rays it times every ray tracing mode, whatever
 your settings say, each one several ways: as the game traces it, with the
 rays the game leaves out because they can't change the picture, and with
 other ways of going about it that should draw the same picture, and it
-checks that they do. It takes about ten minutes. None of your settings
-change.
+checks that they do. It takes about a quarter of an hour. None of your
+settings change.
 
 The results are in System/Benchmark.log, one "Benchmark:" line for each
 place and mode, with the same account of your system that DS9.log has.

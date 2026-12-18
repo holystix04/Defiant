@@ -44,14 +44,23 @@ endif()
 # (Scene.vert gives SpvSceneVert), and adds the headers' directory to
 # target's include path.
 # Files the shaders include go in INCLUDES, so that changing one compiles
-# them again.
+# them again. A shader of VARIANTS is one compiled a second time with a
+# macro defined, under a name of its own: "SceneTraceEach=Shaders/
+# SceneTrace.frag:QUERY_EACH" gives SpvSceneTraceEachFrag.
 function(defiant_shaders target)
-	cmake_parse_arguments(S "" "" "SHADERS;INCLUDES" ${ARGN})
+	cmake_parse_arguments(S "" "" "SHADERS;INCLUDES;VARIANTS" ${ARGN})
 	list(TRANSFORM S_INCLUDES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
 	set(out_dir "${CMAKE_CURRENT_BINARY_DIR}/shaders")
 	set(headers)
-	foreach(shader ${S_SHADERS})
+	foreach(entry ${S_SHADERS} ${S_VARIANTS})
+		set(shader "${entry}")
+		set(define)
 		get_filename_component(name "${shader}" NAME_WE)
+		if(entry MATCHES "^([^=]+)=([^:]+):(.+)$")
+			set(name "${CMAKE_MATCH_1}")
+			set(shader "${CMAKE_MATCH_2}")
+			set(define "-D${CMAKE_MATCH_3}")
+		endif()
 		get_filename_component(ext "${shader}" LAST_EXT)
 		string(SUBSTRING "${ext}" 1 -1 stage)
 		string(SUBSTRING "${stage}" 0 1 first)
@@ -62,10 +71,10 @@ function(defiant_shaders target)
 		add_custom_command(
 			OUTPUT "${header}"
 			COMMAND "${CMAKE_COMMAND}" -E make_directory "${out_dir}"
-			COMMAND "${DEFIANT_GLSLANG}" -V --target-env vulkan1.3 --quiet --vn "${var}"
+			COMMAND "${DEFIANT_GLSLANG}" -V --target-env vulkan1.3 --quiet --vn "${var}" ${define}
 				-o "${header}" "${CMAKE_CURRENT_SOURCE_DIR}/${shader}"
 			DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/${shader}" ${S_INCLUDES}
-			COMMENT "SPIR-V of ${shader}"
+			COMMENT "SPIR-V of ${shader} ${define}"
 			VERBATIM)
 		list(APPEND headers "${header}")
 	endforeach()

@@ -129,14 +129,25 @@ class UVulkanRenderDevice : public UHardwareRenderDevice
 	VmaAllocation		SampledAllocation;
 	VkImageView			SampledView;
 
-	// Commands and their synchronization.
+	// Commands and their synchronization. A frame's commands and memory
+	// come in two sets: one is recorded while the device draws the frame
+	// before from the other (PLAN.md M93). They change places when a frame
+	// is submitted, and the frame before is always done by then: the set
+	// being recorded is never one the device still reads.
 	VkCommandPool		CommandPool;
 	VkCommandBuffer		DrawCommands;
-	VkCommandBuffer		UploadCommands;		// Texture uploads, submitted before the frame's drawing.
+	VkCommandBuffer		UploadCommands;		// Texture uploads and ray tracing's builds, submitted before the frame's drawing.
+	VkCommandPool		FlightCommandPool;	// The other set's: the frame in flight's, until it is waited for.
+	VkCommandBuffer		FlightDrawCommands;
+	VkCommandBuffer		FlightUploadCommands;
+	VkCommandPool		OneTimePool;		// ReadFrame's own.
 	VkCommandBuffer		OneTimeCommands;
 	VkFence				FrameFence;
 	VkSemaphore			AcquireSemaphore;
 	UBOOL				FrameSubmitted;		// FrameFence is still to be waited for.
+	INT					RetiredAtSubmit;	// How many of RetiredTextures the frame in flight, or one before it, may use: those after them wait for the frame being recorded.
+	TArray<FVulkanAccel> RetiredAccels;		// Acceleration structures, and buffers alone, to destroy once the frames that use them are done.
+	INT					RetiredAtSubmitAccels;	// As RetiredAtSubmit, of RetiredAccels.
 
 	// The GPU's clock, for FrameGpuMs: read when a frame's drawing begins
 	// (0) and ends (1), and when its uploads begin (2), which come first.
@@ -146,9 +157,10 @@ class UVulkanRenderDevice : public UHardwareRenderDevice
 	UBOOL				TimedUploads;		// The frame in flight had uploads.
 	DWORD				StreamMemory;		// The properties of the memory the frame's last new chunk got, once logged.
 
-	// Memory for one frame.
+	// Memory for one frame: the one being recorded, and the one in flight.
 	TArray<FVulkanStreamChunk> Stream;
 	INT					StreamChunk;
+	TArray<FVulkanStreamChunk> FlightStream;
 
 	// Pipelines.
 	VkDescriptorSetLayout	TextureSetLayout;
@@ -200,6 +212,7 @@ class UVulkanRenderDevice : public UHardwareRenderDevice
 	VkShaderModule		TraceDebugFrag;
 	VkPipeline			TraceDebugPipeline;
 	VkShaderModule		SceneTraceFrag;		// The scene's fragment shader for light maps with shadows.
+	VkShaderModule		SceneTraceEachFrag;	// The same with a ray query for every place that traces, for RTOPT EACHQUERY.
 
 	// The masked textures' masks, one after another, in a buffer kept while
 	// the level's masks stay the same (Trace.Serial and how many it has).
@@ -284,6 +297,8 @@ class UVulkanRenderDevice : public UHardwareRenderDevice
 	void WriteClearLights();
 	void CreateAccel( VkAccelerationStructureTypeKHR Type, VkDeviceSize Size, FVulkanAccel& Accel );
 	void DestroyAccel( FVulkanAccel& Accel );
+	void RetireBuffer( VkBuffer Buffer, VmaAllocation Allocation );
+	void ReleaseRetired( INT Count=MAXINT );
 	void ReleaseMeshAccels( UBOOL All );
 	void BuildTraceScene();
 	void UploadTraceMasks();

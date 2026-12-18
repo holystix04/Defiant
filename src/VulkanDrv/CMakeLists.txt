@@ -11,4 +11,5 @@ defiant_module(VulkanDrv PACKAGE VulkanDrv
 	MODULES Core Engine C3D Platform SDLDrv HardwareDrv SDL3::SDL3-static Vulkan::Headers)
 defiant_shaders(VulkanDrv
 	SHADERS Shaders/Scene.vert Shaders/Scene.frag Shaders/SceneTrace.frag Shaders/Present.vert Shaders/Present.frag Shaders/TraceDebug.frag
-	INCLUDES Shaders/Scene.glsl Shaders/SceneMain.glsl Shaders/TraceMask.glsl)
+	INCLUDES Shaders/Scene.glsl Shaders/SceneMain.glsl Shaders/TraceMask.glsl
+	VARIANTS SceneTraceEach=Shaders/SceneTrace.frag:QUERY_EACH)

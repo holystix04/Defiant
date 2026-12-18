@@ -160,6 +160,11 @@ const uint DebugEveryRay = 0x100u;
 // answering that nothing was in its way, which leaves what the shader costs
 // without them.
 const uint DebugNoRays	 = 0x200u;
+
+// For measuring too (RTMODE's NOLIGHTS, PLAN.md M93): no light is looked
+// at, so nothing is traced from one either, which leaves what the shader
+// costs a pixel before its first light.
+const uint DebugNoLights = 0x400u;
 const float RaysStep	= 4.0;	// How much brighter, in 255, each ray makes RTDEBUG RAYS' pixel.
 
 // Soft shadows and ambient occlusion (PLAN.md M79).
@@ -195,6 +200,15 @@ int TraceRays = 0;
 
 // DebugNoRays, for Blocked and Nearest.
 bool TraceNoRays = false;
+
+// The pixel's rays are traced one after another, each with this one query
+// (PLAN.md M93). Blocked and Nearest are compiled into every place that
+// calls them, and a query of its own in each was some fifteen in the
+// shader, which a pixel carries whether it traces or not. QUERY_EACH
+// compiles the shader as it was, for RTOPT EACHQUERY to measure against.
+#ifndef QUERY_EACH
+rayQueryEXT Query;
+#endif
 
 //
 // UnLight.cpp's sine and cosine tables (FGlobalMath), by their index: 65536
@@ -365,7 +379,9 @@ bool Blocked( FTraceFrame Frame, vec3 Start, vec3 Dir, float Far, uint Mask, uin
 		return false;
 	bool Filter = Ignore!=NoInstance || Also!=NoInstance;
 	uint Flags = gl_RayFlagsTerminateOnFirstHitEXT | (Filter ? gl_RayFlagsNoOpaqueEXT : gl_RayFlagsNoneEXT);
+#ifdef QUERY_EACH
 	rayQueryEXT Query;
+#endif
 	rayQueryInitializeEXT( Query, Scene, Flags, Mask, Start, 0.0, Dir, Far );
 	TraceRays++;
 	while( rayQueryProceedEXT(Query) )
@@ -396,7 +412,9 @@ float Nearest( FTraceFrame Frame, vec3 Start, vec3 Dir, float Far, uint Ignore )
 	if( TraceNoRays )
 		return Far;
 	uint Flags = Ignore!=NoInstance ? gl_RayFlagsNoOpaqueEXT : gl_RayFlagsNoneEXT;
+#ifdef QUERY_EACH
 	rayQueryEXT Query;
+#endif
 	rayQueryInitializeEXT( Query, Scene, Flags, MaskAll, Start, 0.0, Dir, Far );
 	TraceRays++;
 	while( rayQueryProceedEXT(Query) )
@@ -666,7 +684,7 @@ vec3 Shadowed( vec3 LightMap )
 	// none of whose lights can lose anything this frame, and where it is
 	// black.
 	bool Rays = NeedsRays( LightMap, Surf.Debug );
-	if( Surf.Traced!=0u && Rays )
+	if( Surf.Traced!=0u && Rays && (Surf.Debug & DebugNoLights)==0u )
 	{
 		for( uint i=0u; i<NumLights; i++ )
 		{
@@ -838,7 +856,7 @@ vec3 MeshShadowed( vec3 Lit, vec4 Shares, vec4 ShortGone )
 
 	// Nothing is traced where the mesh is black.
 	bool Rays = NeedsRays( Lit, Mesh.Debug );
-	if( !Rays )
+	if( !Rays || (Mesh.Debug & DebugNoLights)!=0u )
 		NumLights = 0u;
 	for( uint k=0u; k<NumLights; k++ )
 	{
