@@ -31,6 +31,17 @@
 	  -HARNESSREALTIME      pace the ticks in real time (on when recording)
 	  -HARNESS              just the repeatable run
 	A replay takes its tick rate and seed from the recording.
+
+	The benchmark (PLAN.md M93, UnBenchmark.cpp) is a test run of its own:
+	  -BENCHMARK            measure frame times at cameras on a list of
+	                        maps, in each ray tracing mode, and stop
+	  BENCHMAPS=a,b,...     the maps (default: a list of eight)
+	  BENCHCAMERAS=n        cameras a map (default 4)
+	  BENCHFRAMES=n         frames measured in each mode (default 120)
+	  BENCHDEVICE=class     the render device (default VulkanDrv's, which
+	                        is the one that traces rays)
+	Its results are the log's "Benchmark:" lines; without LOG=, the log of
+	such a run is Benchmark.log.
 =============================================================================*/
 
 // One input event that reached the engine.
@@ -68,6 +79,7 @@ public:
 	UBOOL	Recording;
 	UBOOL	Replaying;
 	UBOOL	Realtime;
+	UBOOL	Benchmark;		// The run is the benchmark's (GBenchmark).
 
 	// The run.
 	FLOAT	Rate;			// Ticks per second.
@@ -120,6 +132,10 @@ public:
 	// Called by UGameEngine::Draw.
 	UBOOL ViewOverride( FVector& Location, FRotator& Rotation );
 
+	// Cameras for a map, Count at the most: where and which way, with
+	// names; their frames are left 0.
+	void ChooseCameras( ULevel* Level, INT Count, TArray<FHarnessShot>& Cameras );
+
 private:
 	void Inject( UViewport* Viewport, BYTE InPhase );
 	void Record( BYTE Type, INT Key, INT Action, FLOAT Delta );
@@ -132,6 +148,59 @@ private:
 };
 
 extern ENGINE_API FHarness GHarness;
+
+//
+// The benchmark: on each of its maps, at each of a few cameras, with the
+// game paused, the frames of each ray tracing mode are timed, and what the
+// modes that should draw the same picture draw is compared. There is one,
+// GBenchmark, which the harness runs.
+//
+class ENGINE_API FBenchmark
+{
+public:
+	FBenchmark();
+	void Init( const TCHAR* CmdLine );
+	void EndFrame( UEngine* Engine, UViewport* Viewport, ULevel* Level );
+	UBOOL ViewOverride( FVector& Location, FRotator& Rotation );
+
+private:
+	// Where the run is.
+	enum EState
+	{
+		BENCH_Start,	// Before the first map.
+		BENCH_Travel,	// Waiting for the map.
+		BENCH_Settle,	// On the map, letting it start.
+		BENCH_Measure,	// At a camera, in a mode.
+		BENCH_Done,
+	};
+	INT						State;
+	INT						StateFrames;	// Frames in this state.
+	TArray<FString>			Maps;
+	INT						iMap;
+	ULevel*					FromLevel;		// The level the travel left, to tell the new one from.
+	TArray<FHarnessShot>	Cameras;
+	INT						iCamera, iMode;
+	INT						NumModes;		// One, if the device traces no rays.
+	INT						ModeFrame;		// Frames in this mode at this camera.
+	DOUBLE					LastTime;		// When the last frame ended, in real seconds.
+	INT						Results;
+
+	// Settings.
+	INT						NumCameras, WarmFrames, Frames;
+
+	// The mode's frames.
+	TArray<FLOAT>			FrameMs, GpuMs;
+	TCHAR					Stats[1024];
+	TArray<FColor>			Shot, Shot2;	// Two frames in a row, after the timed ones.
+	TArray<FColor>			Reference;		// The first of the mode this one is compared with.
+	INT						ReferenceMode;
+
+	void NextMap( UEngine* Engine, UViewport* Viewport, ULevel* Level );
+	void BeginMode( UViewport* Viewport );
+	void EndMode( ULevel* Level );
+};
+
+extern ENGINE_API FBenchmark GBenchmark;
 
 /*-----------------------------------------------------------------------------
 	The End.

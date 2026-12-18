@@ -378,6 +378,15 @@ void UWindowsViewport::OpenWindow( DWORD InParentWindow, UBOOL IsTemporary, INT 
 	// The rendering device.
 	if( !RenDev && (BlitFlags & BLIT_Temporary) )
 		TryRenderDevice( TEXT("NullDrv.NullRenderDevice"), NewX, NewY, ColorBytes, 0 );
+	if( !RenDev && GHarness.Benchmark )
+	{
+		// A benchmark is of ray tracing first, which is VulkanDrv's, so it
+		// starts that one whatever the ini names (PLAN.md M93), and falls
+		// back on the ini's. BENCHDEVICE= names another one to measure.
+		FString Device = TEXT("VulkanDrv.VulkanRenderDevice");
+		Parse( appCmdLine(), TEXT("BENCHDEVICE="), Device );
+		TryRenderDevice( *Device, NewX, NewY, INDEX_NONE, C->StartupFullscreen );
+	}
 	if( !RenDev && !GIsEditor && !ParseParam(appCmdLine(),TEXT("nohard")) )
 		TryRenderDevice( TEXT("ini:Engine.Engine.GameRenderDevice"), NewX, NewY, INDEX_NONE, C->StartupFullscreen );
 	if( !RenDev && !GIsEditor && C->StartupFullscreen )

@@ -9,7 +9,7 @@ defiant_module(Engine PACKAGE Engine
 		Src/palette.cpp Src/ULodMesh.cpp Src/UnActCol.cpp Src/UnActor.cpp
 		Src/UnAudio.cpp Src/UnCamera.cpp Src/UnCamMgr.cpp Src/UnCanvas.cpp
 		Src/UnCon.cpp Src/UnDynBsp.cpp Src/UnEngine.cpp Src/UnFont.cpp
-		Src/UnFPoly.cpp Src/UnHarness.cpp Src/UnGame.cpp Src/UnIn.cpp
+		Src/UnBenchmark.cpp Src/UnFPoly.cpp Src/UnHarness.cpp Src/UnGame.cpp Src/UnIn.cpp
 		Src/UnLevAct.cpp Src/UnLevel.cpp Src/UnLevTic.cpp Src/UnMesh.cpp Src/UnMetrics.cpp Src/UnSettings.cpp
 		Src/UnModel.cpp Src/UnMover.cpp Src/UnParams.cpp Src/UnPawn.cpp
 		Src/UnPhysic.cpp Src/UnPlayer.cpp Src/UnPrim.cpp Src/UnReach.cpp

@@ -131,7 +131,7 @@ struct FVulkanTraceSurface
 	DWORD	Lights[2];		// The frame's lights, by their address.
 	DWORD	Ignore;			// The custom index of the mover it is part of, or NO_INSTANCE.
 	DWORD	NumLights;
-	DWORD	Debug;			// ETraceDebug.
+	DWORD	Debug;			// ETraceDebug, with TRACEDEBUG_EveryRay.
 	DWORD	FrameLights;	// How many lights the frame has.
 	DWORD	Frame[2];		// The frame's tables (FVulkanTraceFrame), by their address.
 	DWORD	Masked;			// It is masked: its rays start towards the light.
@@ -159,7 +159,7 @@ struct FVulkanTraceMesh
 	DWORD	Lights[2];		// The frame's lights, by their address.
 	DWORD	Ignore;			// The custom index of the mesh's own instance, or NO_INSTANCE.
 	DWORD	NumLights;
-	DWORD	Debug;			// ETraceDebug.
+	DWORD	Debug;			// ETraceDebug, with TRACEDEBUG_EveryRay.
 	DWORD	FrameLights;	// How many lights the frame has.
 	DWORD	Frame[2];		// The frame's tables (FVulkanTraceFrame), by their address.
 	DWORD	Light[TRACE_ACTOR_LIGHTS];	// Each light's index in the frame's.
@@ -1104,7 +1104,7 @@ QWORD UVulkanRenderDevice::TraceSurfaceData( const FTraceSurface& S )
 	R->Lights[1]	= (DWORD)(TraceLightsAddress >> 32);
 	R->Ignore		= S.Mover!=INDEX_NONE ? ((DWORD)TRACEKIND_Mover << TRACEKIND_SHIFT) | (DWORD)S.Mover : NO_INSTANCE;
 	R->NumLights	= S.NumLights;
-	R->Debug		= TraceDebug;
+	R->Debug		= TraceDebug | (TraceEveryRay ? TRACEDEBUG_EveryRay : 0);
 	R->FrameLights	= Trace.Lights.Num();
 	R->Frame[0]		= (DWORD)TraceFrameAddress;
 	R->Frame[1]		= (DWORD)(TraceFrameAddress >> 32);
@@ -1190,7 +1190,7 @@ QWORD UVulkanRenderDevice::TraceActorData( const FTraceActorShadows& A )
 	R->Bounce[0]	= A.Bounce.X;
 	R->Bounce[1]	= A.Bounce.Y;
 	R->Bounce[2]	= A.Bounce.Z;
-	R->Debug		= TraceDebug;
+	R->Debug		= TraceDebug | (TraceEveryRay ? TRACEDEBUG_EveryRay : 0);
 	R->FrameLights	= Trace.Lights.Num();
 	R->Frame[0]		= (DWORD)TraceFrameAddress;
 	R->Frame[1]		= (DWORD)(TraceFrameAddress >> 32);

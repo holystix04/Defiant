@@ -190,6 +190,30 @@ Use Reverb. (In DS9.ini, [Miles.MilesAudioSubsystem]:
 AudioProvider=Defiant_Positional_Audio_with_Reverb and UseReverb=True.)
 With it, sounds behind walls are also muffled, as they were with EAX.
 
+Measuring how fast it runs
+--------------------------
+
+Started with -benchmark (DS9.exe -benchmark on Windows, ./DS9 -benchmark
+on Linux, in the System folder), the game measures itself and stops: it
+goes to eight maps, stands at four places on each with the game paused,
+and times its frames there, without waiting for the display. It uses the
+Vulkan device, whichever one you play with, at your settings' size. On a
+graphics card that traces rays it times every ray tracing mode, whatever
+your settings say, each one twice: as the game traces it, and with the
+rays the game leaves out because they can't change the picture, and it
+checks that the two pictures are the same. It takes a few minutes. None
+of your settings change.
+
+The results are in System/Benchmark.log, one "Benchmark:" line for each
+place and mode, with the same account of your system that DS9.log has.
+That is the file to send with a report of how the game runs.
+
+After -benchmark, BENCHMAPS=M01_SiskoL1A,M04_WorfL1b picks the maps,
+BENCHCAMERAS=2 how many places on each, BENCHFRAMES=300 how many frames
+each measurement times (120 unless you say), and
+BENCHDEVICE=D3D12Drv.D3D12RenderDevice measures the Direct3D 12 device
+instead, which traces no rays.
+
 When something goes wrong
 -------------------------
 

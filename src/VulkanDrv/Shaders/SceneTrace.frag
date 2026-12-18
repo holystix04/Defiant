@@ -150,6 +150,11 @@ const uint DebugShadow	= 1u;
 const uint DebugLights	= 2u;
 const uint DebugAO		= 4u;
 const uint DebugRays	= 5u;
+
+// With the view: every ray is traced, those that can't change the pixel
+// too (RTMODE's EVERYRAY, PLAN.md M93), as before M92.
+const uint DebugView	 = 0xffu;
+const uint DebugEveryRay = 0x100u;
 const float RaysStep	= 4.0;	// How much brighter, in 255, each ray makes RTDEBUG RAYS' pixel.
 
 // Soft shadows and ambient occlusion (PLAN.md M79).
@@ -460,7 +465,7 @@ bool NeedsRays( vec3 Light, uint Debug )
 	bool Lit = any(greaterThan( Light, vec3(0.0) ));
 	if( (C.Flags & (SCENE_AO|SCENE_SoftShadows))!=0u )
 		Lit = QuadAny( Lit );
-	return Lit || Debug==DebugAO;
+	return Lit || (Debug & DebugView)==DebugAO || (Debug & DebugEveryRay)!=0u;
 }
 
 //
@@ -533,7 +538,7 @@ float AOScale( FTraceFrame Frame, vec3 P, vec3 N, float Off, uint Ignore, uint D
 {
 	float Hidden = QuadMean( vec3(Rays ? Occlusion( Frame, P, N, Off, Ignore ) : 0.0) ).x;
 	float Scale	 = 1.0 - AOStrength * clamp( Hidden, 0.0, 1.0 );
-	if( Debug==DebugAO )
+	if( (Debug & DebugView)==DebugAO )
 	{
 		TraceDebugColor = vec3( Scale );
 		TraceDebugShown = true;
@@ -561,6 +566,7 @@ vec3 PixelInWorld( vec4 Origin, vec4 XAxis, vec4 YAxis, vec4 ZAxis, out float Z 
 //
 void ShowTraceDebug( uint Debug, vec3 Before, vec3 After, int Traced )
 {
+	Debug &= DebugView;
 	const vec3 Luma = vec3( 0.30, 0.59, 0.11 );
 	if( Debug==DebugShadow )
 	{
@@ -641,6 +647,7 @@ vec3 Shadowed( vec3 LightMap )
 	vec3 Out	= dot( N, Surf.Origin.xyz - P )<0.0 ? -N : N;
 	int Traced	= 0;
 	bool Soft	= (C.Flags & SCENE_SoftShadows)!=0u;
+	bool EveryRay = (Surf.Debug & DebugEveryRay)!=0u;
 
 	// Nothing is traced where no ray could change the pixel: on a light map
 	// none of whose lights can lose anything this frame, and where it is
@@ -691,6 +698,18 @@ vec3 Shadowed( vec3 LightMap )
 			vec3 Dir	= ToLight / Dist;
 			float Far	= Dist - 1.0;
 
+			// With every ray traced, as before M92: the Bsp's first, and
+			// the others where it doesn't hide the light.
+			if( IsBaked && EveryRay )
+			{
+				Traced++;
+				if( Blocked( Frame, Start, Dir, Far, MaskWorld, NoInstance, NoInstance ) )
+				{
+					Walled[k] = true;
+					continue;
+				}
+			}
+
 			// How much of it something hides: a mover or a mesh, if the
 			// light map has the Bsp's shadows in this light, and else
 			// anything. Nothing does where the device found nothing that
@@ -699,7 +718,8 @@ vec3 Shadowed( vec3 LightMap )
 			if( !IsClear )
 			{
 				uint Mask = IsBaked ? MaskMover|MaskMesh : LightMask( L );
-				Traced++;
+				if( !(IsBaked && EveryRay) )
+					Traced++;
 				if( Soft )
 					Hidden = SoftBlocked( Frame, P, Out, Off, Surf.Masked!=0u, L, Mask, Surf.Ignore, PixelNoise(float(k)) );
 				else if( Blocked( Frame, Start, Dir, Far, Mask, L.Ignore, Surf.Ignore ) )
@@ -710,7 +730,7 @@ vec3 Shadowed( vec3 LightMap )
 			// as the shadow bits were made. Where it hasn't, nothing of it
 			// is taken; and where nothing is hidden, that only matters if
 			// another light is taken from, which is known later.
-			if( IsBaked )
+			if( IsBaked && !EveryRay )
 			{
 				WallStart[k]	= Start;
 				WallDir[k]		= Dir;

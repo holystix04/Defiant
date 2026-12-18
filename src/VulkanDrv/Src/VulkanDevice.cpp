@@ -487,6 +487,26 @@ UBOOL UVulkanRenderDevice::CreateDevice()
 	||	!Check( vkCreateSemaphore(Device, &SemaphoreInfo, NULL, &AcquireSemaphore), TEXT("vkCreateSemaphore") ) )
 		return 0;
 
+	// The GPU's clock, if the queue has one: without it, FrameGpuMs stays
+	// unknown.
+	Uint32 NumQueueFamilies = 0;
+	vkGetPhysicalDeviceQueueFamilyProperties( PhysicalDevice, &NumQueueFamilies, NULL );
+	TArray<VkQueueFamilyProperties> QueueFamilies( NumQueueFamilies );
+	if( NumQueueFamilies )
+		vkGetPhysicalDeviceQueueFamilyProperties( PhysicalDevice, &NumQueueFamilies, &QueueFamilies(0) );
+	DWORD TimeBits = QueueFamily<NumQueueFamilies ? QueueFamilies(QueueFamily).timestampValidBits : 0;
+	VkQueryPoolCreateInfo QueryInfo = { VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO };
+	QueryInfo.queryType		= VK_QUERY_TYPE_TIMESTAMP;
+	QueryInfo.queryCount	= 3;
+	TimeQueries	 = VK_NULL_HANDLE;
+	TimedUploads = 0;
+	if( TimeBits && Props.limits.timestampPeriod>0.f && vkCreateQueryPool( Device, &QueryInfo, NULL, &TimeQueries )==VK_SUCCESS )
+	{
+		TimeScale = Props.limits.timestampPeriod * 1.e-6;
+		TimeMask  = TimeBits>=64 ? ~(QWORD)0 : ((QWORD)1 << TimeBits) - 1;
+	}
+	else TimeQueries = VK_NULL_HANDLE;
+
 	// The layouts: a texture a set, and the scene's constants.
 	VkDescriptorSetLayoutBinding Binding = {};
 	Binding.binding			= 0;
@@ -715,6 +735,8 @@ void UVulkanRenderDevice::StopDevice()
 			vkDestroySemaphore( Device, AcquireSemaphore, NULL );
 		if( FrameFence )
 			vkDestroyFence( Device, FrameFence, NULL );
+		if( TimeQueries )
+			vkDestroyQueryPool( Device, TimeQueries, NULL );
 		if( CommandPool )
 			vkDestroyCommandPool( Device, CommandPool, NULL );
 		if( Allocator )
@@ -729,6 +751,7 @@ void UVulkanRenderDevice::StopDevice()
 	// All of it is gone.
 	Instance = VK_NULL_HANDLE; WindowSurface = VK_NULL_HANDLE; PhysicalDevice = VK_NULL_HANDLE; Device = VK_NULL_HANDLE;
 	Allocator = NULL; CommandPool = VK_NULL_HANDLE; FrameFence = VK_NULL_HANDLE; AcquireSemaphore = VK_NULL_HANDLE;
+	TimeQueries = VK_NULL_HANDLE;
 	TextureSetLayout = VK_NULL_HANDLE; SceneLayout = VK_NULL_HANDLE; PresentLayout = VK_NULL_HANDLE; TraceSetLayout = VK_NULL_HANDLE;
 	SceneVert = SceneFrag = PresentVert = PresentFrag = VK_NULL_HANDLE;
 	for( INT i=0; i<SAMPLER_MAX; i++ )
@@ -748,6 +771,13 @@ void UVulkanRenderDevice::WaitForFrame()
 	{
 		vkWaitForFences( Device, 1, &FrameFence, VK_TRUE, UINT64_MAX );
 		vkResetFences( Device, 1, &FrameFence );
+
+		// How long it took the GPU, from its first command to its last.
+		QWORD Times[3] = { 0, 0, 0 };
+		if
+		(	TimeQueries
+		&&	vkGetQueryPoolResults( Device, TimeQueries, 0, TimedUploads ? 3 : 2, sizeof(Times), Times, sizeof(Times[0]), VK_QUERY_RESULT_64_BIT )==VK_SUCCESS )
+			FrameGpuMs = (FLOAT)( ((Times[1] - Times[TimedUploads ? 2 : 0]) & TimeMask) * TimeScale );
 		vkResetCommandPool( Device, CommandPool, 0 );
 		FrameSubmitted = 0;
 		FreeStream();
@@ -1345,6 +1375,11 @@ void UVulkanRenderDevice::BeginUploads()
 		Begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
 		vkBeginCommandBuffer( UploadCommands, &Begin );
 		Uploading = 1;
+		if( TimeQueries )
+		{
+			vkCmdResetQueryPool( UploadCommands, TimeQueries, 2, 1 );
+			vkCmdWriteTimestamp( UploadCommands, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, TimeQueries, 2 );
+		}
 	}
 }
 
@@ -1451,6 +1486,11 @@ void UVulkanRenderDevice::BeginFrame( FPlane ScreenClear )
 	VkCommandBufferBeginInfo Begin = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
 	Begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
 	vkBeginCommandBuffer( DrawCommands, &Begin );
+	if( TimeQueries )
+	{
+		vkCmdResetQueryPool( DrawCommands, TimeQueries, 0, 2 );
+		vkCmdWriteTimestamp( DrawCommands, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, TimeQueries, 0 );
+	}
 	UBOOL Clear = (LockFlags & LOCKR_ClearScreen) || !ColorReady;
 	Barrier
 	(
@@ -1617,11 +1657,14 @@ void UVulkanRenderDevice::EndFrame( UBOOL Blit )
 			VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE
 		);
 	}
+	if( TimeQueries )
+		vkCmdWriteTimestamp( DrawCommands, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, TimeQueries, 1 );
 	vkEndCommandBuffer( DrawCommands );
 
 	// The uploads, then the drawing.
 	VkCommandBufferSubmitInfo Commands[2];
 	INT NumCommands = 0;
+	TimedUploads = Uploading;
 	if( Uploading )
 	{
 		vkEndCommandBuffer( UploadCommands );

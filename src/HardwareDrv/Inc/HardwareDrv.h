@@ -380,6 +380,10 @@ enum ETraceDebug
 	TRACEDEBUG_Rays,	// How many rays each pixel of a light map or a mesh traces: black for none, and a step brighter for each.
 };
 
+// With the view, in what the shaders are told: RTMODE's EVERYRAY, which has
+// them trace the rays that can't change a pixel as well (PLAN.md M92, M93).
+#define TRACEDEBUG_EveryRay	0x100
+
 // The most lights a surface's shadows are traced from: the strongest of its
 // light map's. Each pixel traces the four strongest of these where it is.
 #define TRACE_SURFACE_LIGHTS	16
@@ -597,6 +601,10 @@ public:
 	// What shadows are traced against, while RayTracing.
 	FTraceScene		Trace;
 	BYTE			TraceDebug;			// ETraceDebug, from the RTDEBUG command.
+	UBOOL			TraceMuted;			// RTMODE OFF: nothing is traced, though the device could.
+	UBOOL			TraceEveryRay;		// RTMODE's EVERYRAY: the rays that can't change a pixel are traced as well.
+	FLOAT			TraceBounce;		// RayTracedBounce as the settings have it, which RTMODE FULL puts back.
+	FLOAT			FrameGpuMs;			// How long the last finished frame's commands took the GPU, in milliseconds; less than 0 if the device can't say.
 	QWORD			ShadowData;			// What the device gave for the shadows of the light map or mesh being drawn, or 0.
 	DWORD			ShadowKind;			// SCENE_Shadows or SCENE_MeshShadows, which ShadowData is for.
 	UBOOL			OverbrightDraw;		// The vertices being drawn have light past full in Over (PLAN.md M82).
@@ -639,6 +647,7 @@ public:
 	UBOOL SetZBufferTest( EZBufferTest Test );
 	void PrecacheTexture( FTextureInfo& Info, DWORD PolyFlags );
 	UBOOL TracesShadows();
+	UBOOL Tracing() const { return RayTracing && !TraceMuted; }
 	void TraceScene( FSceneNode* Frame, const FTraceLight* Lights, INT NumLights );
 	void TraceSurface( FSceneNode* Frame, AActor* Owner, INT iZone, const FTraceSurfLight* Lights, INT NumLights );
 	void TraceMesh( FSceneNode* Frame, AActor* Owner, const FVector* Verts, INT NumVerts, const FTraceTri* Tris, INT NumTris );
