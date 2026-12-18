@@ -440,7 +440,9 @@ UBOOL UViewport::Lock( FPlane FlashScale, FPlane FlashFog, FPlane ScreenClear, D
 	guard(UViewport::Lock);
 	check(RenDev);
 
-	CurrentTime = appSeconds();
+	// The benchmark's pictures are of one moment (PLAN.md M92).
+	if( !GBenchmark.HoldsClock )
+		CurrentTime = appSeconds();
 	HitTesting = HitData!=NULL;
 	RenderFlags = RenderLockFlags;
 	ExtraPolyFlags = ((Actor->RendMap==REN_PolyCuts) || (Actor->RendMap==REN_Zones)) ? PF_NoMerge : 0;

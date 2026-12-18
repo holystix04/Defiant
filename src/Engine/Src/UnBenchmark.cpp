@@ -17,10 +17,11 @@
 	Then the pictures. A mode that should draw what another draws (its
 	twin: the same mode with every ray traced, PLAN.md M91, or gone about
 	another way) is compared with it pixel for pixel, on frames taken turn
-	about: twin, mode, twin, mode. Levels don't keep still when paused
-	(animated textures don't), so a pixel counts as differing only where it
-	is the same in the mode's two frames and in the twin's two, and not the
-	same in both; the pixels that changed by themselves are counted apart.
+	about: twin, mode, twin, mode. A paused level doesn't keep still: its
+	textures go on, by the viewport's clock, which is held for these four
+	frames. What still changes by itself is left out: a pixel counts as
+	differing only where it is the same in the mode's two frames and in the
+	twin's two, and not the same in both; the others are counted apart.
 	Where pixels differ, a second line says where, and the two pictures are
 	written to Benchmark/, beside System/, for the first few.
 
@@ -106,7 +107,8 @@ static const TCHAR* GBenchmarkReset = TEXT("RTOPT HOSTMEM 0;RTOPT FASTTRACE 0;RT
 -----------------------------------------------------------------------------*/
 
 FBenchmark::FBenchmark()
-:	State			( BENCH_Start )
+:	HoldsClock		( 0 )
+,	State			( BENCH_Start )
 ,	StateFrames		( 0 )
 ,	iMap			( INDEX_NONE )
 ,	FromLevel		( NULL )
@@ -195,6 +197,7 @@ void FBenchmark::NextMap( UEngine* Engine, UViewport* Viewport, ULevel* Level )
 	guard(FBenchmark::NextMap);
 	if( Level )
 		Level->GetLevelInfo()->Pauser = TEXT("");
+	HoldsClock = 0;
 	Cameras.Empty();
 	if( ++iMap>=Maps.Num() )
 	{
@@ -484,7 +487,9 @@ void FBenchmark::EndFrame( UEngine* Engine, UViewport* Viewport, ULevel* Level )
 			if( Picture==0 )
 			{
 				// The pictures come next: the twin's first, if it has one.
+				// They are all of this frame's moment.
 				Viewport->RenDev->GetStats( Stats );
+				HoldsClock = 1;
 				if( Twin!=INDEX_NONE )
 					SetMode( Viewport, Twin );
 			}
@@ -509,6 +514,7 @@ void FBenchmark::EndFrame( UEngine* Engine, UViewport* Viewport, ULevel* Level )
 			}
 			else
 			{
+				HoldsClock = 0;
 				EndMode( Level );
 				Own[0].Empty(); Own[1].Empty(); Other[0].Empty(); Other[1].Empty();
 				if( iCamera<Cameras.Num() )

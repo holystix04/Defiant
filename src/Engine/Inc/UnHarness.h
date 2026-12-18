@@ -167,6 +167,11 @@ public:
 	void EndFrame( UEngine* Engine, UViewport* Viewport, ULevel* Level );
 	UBOOL ViewOverride( FVector& Location, FRotator& Rotation );
 
+	// The frames being drawn are compared with each other: the viewport's
+	// clock stands still for them, so that no texture goes on to its next
+	// frame, and none that makes itself up as it goes makes anything new.
+	UBOOL HoldsClock;
+
 private:
 	// Where the run is.
 	enum EState
