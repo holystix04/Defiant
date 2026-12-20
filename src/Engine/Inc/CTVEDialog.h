@@ -96,7 +96,8 @@ struct FDialogPlaying
 		Ar << P.Line << P.ReturnTo << P.EndTime << P.Speaker;
 		if( Ar.Ver() > 71 )
 			Ar << P.Thread;
-		P.Sound = NULL;
+		if( Ar.IsLoading() )
+			P.Sound = NULL;
 		return Ar;
 		unguard;
 	}
