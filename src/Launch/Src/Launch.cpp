@@ -232,6 +232,24 @@ static UEngine* InitEngine()
 				GConfig->SetString( Settings[i][0], Settings[i][1], Settings[i][2] );
 		}
 
+		// The render devices draw in 32-bit color whatever the ini says, but
+		// the retail ini says 16, which the video options show. 32 is the
+		// default: an ini still at the retail 16 moves to 32 once, noted in
+		// [FirstRun], and a depth the player picks after that stays.
+		INT Defaults=0;
+		GConfig->GetInt( TEXT("FirstRun"), TEXT("DefiantDefaults"), Defaults );
+		if( Defaults<1 )
+		{
+			static const TCHAR* ColorKeys[] = { TEXT("WindowedColorBits"), TEXT("FullscreenColorBits") };
+			for( INT i=0; i<ARRAY_COUNT(ColorKeys); i++ )
+			{
+				INT Bits=0;
+				if( GConfig->GetInt( TEXT("WinDrv.WindowsClient"), ColorKeys[i], Bits ) && Bits==16 )
+					GConfig->SetInt( TEXT("WinDrv.WindowsClient"), ColorKeys[i], 32 );
+			}
+			GConfig->SetInt( TEXT("FirstRun"), TEXT("DefiantDefaults"), 1 );
+		}
+
 		// Keys the game leaves free get our commands, unless the player has
 		// bound them to something: F12 steps through the METRICS overlay's
 		// levels, PrintScrn takes a screenshot as F9 does, and F7 and the

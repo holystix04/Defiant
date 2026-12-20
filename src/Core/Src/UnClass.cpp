@@ -372,6 +372,17 @@ void UStruct::Link( FArchive& Ar, UBOOL Props )
 				INT SavedOffset = Property->Offset;
 				Property->Link( Ar, Prev );
 				Property->Offset = SavedOffset;
+
+				// A bool shares the bool before it's word only where it has
+				// that one's offset. Link numbers the bits of a run of bools
+				// as if they shared one, but a C++ bool (a native class's,
+				// relinked here) has a word of its own, in which the value
+				// is the first bit: the bit C++ sets, and the one the ini
+				// must read and write.
+				UBoolProperty* Bool     = Cast<UBoolProperty>( Property );
+				UBoolProperty* PrevBool = Cast<UBoolProperty>( Prev );
+				if( Bool && !(PrevBool && PrevBool->Offset==SavedOffset) )
+					Bool->BitMask = FIRST_BITFIELD;
 				Prev = Property;
 			}
 		}

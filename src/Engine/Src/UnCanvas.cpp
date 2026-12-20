@@ -147,6 +147,12 @@ static FLOAT WindowTextScale( UObject* Caller )
 	return Scale>1.f ? Scale : 1.f;
 }
 
+//
+// How bright a greyed control of the options' Advanced tab is drawn
+// (FSettingsMenu::Dims).
+//
+static const FLOAT GreyedControl = 0.4f;
+
 /*-----------------------------------------------------------------------------
 	Tiles.
 -----------------------------------------------------------------------------*/
@@ -1036,6 +1042,10 @@ void UCanvas::execDrawTileClipped( FFrame& Stack, RESULT_DECL )
 		return;
 	}
 
+	FPlane DrawColor = Color.Plane();
+	if( GSettingsMenu.Dims( Stack.Object ) )
+		DrawColor *= GreyedControl;
+
 	// Keep to the clip window.
 	if( XL > 0 && YL > 0 )
 	{
@@ -1061,7 +1071,7 @@ void UCanvas::execDrawTileClipped( FFrame& Stack, RESULT_DECL )
 			VL,
 			NULL,
 			Z,
-			Color.Plane(),
+			DrawColor,
 			FPlane(0,0,0,0),
 			PF_TwoSided | (Style==STY_Translucent ? PF_Translucent : Style==STY_Modulated ? PF_Modulated : 0) | (bNoSmooth ? PF_NoSmooth : 0)
 		);
@@ -1101,6 +1111,8 @@ void UCanvas::execDrawTextClipped( FFrame& Stack, RESULT_DECL )
 	:	                           0);
 
 	FPlane DrawColor = Color.Plane();
+	if( GSettingsMenu.Dims( Stack.Object ) )
+		DrawColor *= GreyedControl;
 	FLOAT Scale = WindowTextScale( Stack.Object );
 	if( Scale!=1.f )
 		DrawScaledString( PolyFlags, this, Font, (INT) CurX, (INT) CurY, *InText, DrawColor, 1, CheckHotKey, Scale );

@@ -30,8 +30,9 @@ height) and keeps the list, so later runs use the same ones.
                                              original's ceiling (PLAN.md M82), against
                                              harness/shots-unclamped/
     tools/screenshot_test --settings [--record] [map]
-                                             each page of the settings overlay over the
-                                             map's first camera (PLAN.md M85, default
+                                             each page of the settings overlay, and the
+                                             options dialog's Advanced tab, over the map's
+                                             first camera (PLAN.md M85, M95, default
                                              M01_SiskoL1A), against harness/shots-settings/
 
 References live in ~/.cache/defiant/harness/shots/<map>/ (cameras.txt and
@@ -52,9 +53,10 @@ RayTracedBounce at its default, 2, against harness/shots-rt-full/, which
 are taken and reviewed the same way. --unclamped runs with
 UnclampedLightMaps on (and no ray tracing), against harness/shots-unclamped/,
 taken and reviewed the same way too. --settings opens the settings overlay
-with -opensettings=PAGE, one run a page, and takes the map's first camera
-with each page over it, against harness/shots-settings/, taken and reviewed
-the same way as well.
+with -opensettings=PAGE, one run a page, and the options dialog on its
+Advanced tab with -openoptions=Advanced, and takes the map's first camera
+with each over it, against harness/shots-settings/, taken and reviewed the
+same way as well.
 
 A camera fails when more than --max-fraction of its pixels differ by more
 than --threshold in any channel, compared brightened (the game is dark; see
@@ -108,13 +110,20 @@ def shoot(map_name: str, cameras: Path, out: Path, args) -> tuple[h.Result, list
     return result, pngs
 
 
-SETTINGS_PAGES = ("Display", "Graphics", "Controls", "Sound")
+# Each picture --settings takes: its name, the switch that opens it, and the
+# line the log has once it is open. The overlay's pages (PLAN.md M85), then
+# the options dialog's Advanced tab (M95).
+SETTINGS_SHOTS = [
+    *((page, f"-opensettings={page}", f"Settings: opened on {page}")
+      for page in ("Display", "Graphics", "Controls", "Sound")),
+    ("Options", "-openoptions=Advanced", "Settings: the options opened on Advanced"),
+]
 SETTINGS_MAP = "M01_SiskoL1A"
 
 
 def shoot_settings(map_name: str, out: Path, args) -> tuple[h.Result, list[Path]]:
-    """Each page of the settings overlay over the map's first camera, as
-    <page>.png in out."""
+    """Each page of the settings overlay, and the options dialog's Advanced
+    tab, over the map's first camera, as <page>.png in out."""
     first = next(line for line in (h.SHOTS / map_name / "cameras.txt").read_text().splitlines()
                  if line.startswith("shot"))
     out.mkdir(parents=True, exist_ok=True)
@@ -124,16 +133,16 @@ def shoot_settings(map_name: str, out: Path, args) -> tuple[h.Result, list[Path]
     pngs = []
     view = out / "view"
     shutil.rmtree(view, ignore_errors=True)
-    for page in SETTINGS_PAGES:
+    for page, switch, opened in SETTINGS_SHOTS:
         for old in out.glob("*.bmp"):
             old.unlink()
-        params = [f"HARNESSSHOTS={h.win(camera)}", f"HARNESSSHOTDIR={h.win(out)}", f"-opensettings={page}"]
+        params = [f"HARNESSSHOTS={h.win(camera)}", f"HARNESSSHOTDIR={h.win(out)}", switch]
         result = h.run_game(map_name, params, visible=args.visible, timeout=args.timeout)
         (out / f"{page}.log.txt").write_text("\n".join(result.log) + "\n")
         total.failures += [f"{page}: {f}" for f in result.failures]
         total.seconds = round(total.seconds + result.seconds, 1)
-        if not any(f"Settings: opened on {page}" in line for line in result.log):
-            total.failures.append(f"{page}: the overlay didn't open")
+        if not any(opened in line for line in result.log):
+            total.failures.append(f"{page}: it didn't open")
         for bmp in sorted(out.glob("*.bmp")):
             png = out / f"{page}.png"
             image = h.read_bmp(bmp)
@@ -268,7 +277,8 @@ def main() -> None:
     ap.add_argument("--unclamped", action="store_true",
                     help="with light past the original's ceiling, against harness/shots-unclamped/ (PLAN.md M82)")
     ap.add_argument("--settings", action="store_true",
-                    help="the settings overlay's pages, against harness/shots-settings/ (PLAN.md M85)")
+                    help="the settings overlay's pages and the options' Advanced tab, "
+                         "against harness/shots-settings/ (PLAN.md M85, M95)")
     args = ap.parse_args()
     args.rt = args.rt or args.rt_full
     if args.rt and args.unclamped:

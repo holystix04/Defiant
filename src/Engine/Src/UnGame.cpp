@@ -1540,6 +1540,10 @@ void UGameEngine::Tick( FLOAT DeltaSeconds )
 	}
 	unguard;
 
+	// The options dialog's Advanced tab, before the dialog is drawn.
+	if( Client && Client->Viewports.Num() )
+		GSettingsMenu.Tick( Client->Viewports(0) );
+
 	// Draw everything.
 	guard(ClientTick);
 	INT LocalClientCycles=0;

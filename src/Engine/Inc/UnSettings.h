@@ -65,3 +65,69 @@ private:
 };
 
 ENGINE_API extern FSettingsOverlay GSettingsOverlay;
+
+/*-----------------------------------------------------------------------------
+	The options dialog's Advanced tab (PLAN.md M95).
+
+	The overlay's settings, on a tab of the retail options dialog (UMenu's
+	DS9_OptionsClientWindow), which this adds and runs from native code. It
+	makes the page and its controls by calling UWindow's own script
+	functions, so no script class is needed. Script never tells it of a
+	change, since the controls' notifications go to script that doesn't
+	know them, so each tick the dialog is open it reads each control: what
+	the player changed is saved, as the overlay saves it, and what changed
+	elsewhere is shown. Settings a device takes when it starts take effect
+	when the dialog closes.
+-----------------------------------------------------------------------------*/
+
+struct FSetting;
+
+class ENGINE_API FSettingsMenu
+{
+public:
+	FSettingsMenu();
+
+	// Each tick, before the frame is drawn: adds the tab to an options
+	// dialog that hasn't got it, and while the dialog is open, keeps the
+	// tab and the settings in step. On its first tick of a level a second
+	// old, the command line may ask for the dialog to open on a tab
+	// (-openoptions=Tab), for the harness's pictures.
+	void Tick( UViewport* Viewport );
+
+	// Whether a window the canvas draws for is one of the tab's greyed
+	// controls, or part of one. The options' look draws all their text in
+	// white, so the canvas dims what they draw instead.
+	UBOOL Dims( UObject* Window ) const;
+
+private:
+	// A setting's line on the tab.
+	struct FLine
+	{
+		const FSetting*	Setting;
+		UObject*		Control;	// A UWindowCheckbox or a UWindowComboControl.
+		UBOOL			Checkbox;	// Which of the two.
+		FString			Shown;		// The value it shows, as the ini has it.
+		UBOOL			Greyed;		// It can't be changed now.
+		FLine() : Setting(NULL), Control(NULL), Checkbox(0), Greyed(0) {}
+	};
+
+	UObject*		Dialog;			// The DS9_OptionsClientWindow the tab is on.
+	UObject*		Tab;			// The tab: its UWindowPageControlPage.
+	UObject*		Client;			// The page's client area, which has the controls.
+	TArray<FLine>	Lines;
+	UBOOL			WasOpen;		// The dialog was open last tick.
+	UBOOL			RestartDevice;	// A setting waits for the device to start again.
+	UBOOL			RestartGame;	// A setting waits for the game to start again.
+	UBOOL			CheckedCommandLine;
+	FString			OpenOn;			// The tab -openoptions asked for, until it is shown.
+	INT				GreyedLines;	// How many lines are greyed.
+	UClass*			WindowClass;	// UWindowWindow, and where a window keeps
+	INT				ParentOfs;		// its ParentWindow, while the tab is there.
+
+	UObject* FindDialog( UViewport* Viewport, UBOOL& Open );
+	void AddTab( UViewport* Viewport, UObject* InDialog );
+	void Show( UViewport* Viewport, FLine& Line, const FString& Value );
+	void Update( UViewport* Viewport );
+};
+
+ENGINE_API extern FSettingsMenu GSettingsMenu;
