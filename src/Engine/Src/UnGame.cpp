@@ -1576,22 +1576,20 @@ void UGameEngine::SaveGame( const TCHAR* Position )
 	debugf( TEXT("******************** BEGIN SAVE GAME *************************") );
 	FTime StartTime = appSeconds();
 
-	TCHAR Filename[256];
+	// Built as strings: a name typed at the console has no length limit.
+	FString Filename;
 	GFileManager->MakeDirectory( *GSys->SavePath, 0 );
 	if( Position[0] )
 	{
-		appSprintf( Filename, TEXT("%s\\%s.dsa"), *GSys->SavePath, Position );
+		Filename = GSys->SavePath + TEXT("\\") + Position + TEXT(".dsa");
 	}
 	else
 	{
-		TCHAR Name[256];
-		if( appStrcmp( *GLevel->GetLevelInfo()->Title, TEXT("") ) )
-			appStrcpy( Name, *GLevel->GetLevelInfo()->Title );
-		else
-			appStrcpy( Name, *GLevel->GetLevelInfo()->LevelName );
-		for( INT i=0; i<64; i++ )
-			if( Name[i]==' ' )
-				Name[i] = '_';
+		FString Name = GLevel->GetLevelInfo()->Title.Len() ? GLevel->GetLevelInfo()->Title : GLevel->GetLevelInfo()->LevelName;
+		TArray<TCHAR>& Chars = Name.GetCharArray();
+		for( INT i=0; i<Name.Len(); i++ )
+			if( Chars(i)==' ' )
+				Chars(i) = '_';
 
 		// Find a number that's free.
 		INT Number = 0;
@@ -1601,13 +1599,11 @@ void UGameEngine::SaveGame( const TCHAR* Position )
 			if( Cast<ACTVE_PlayerPawn>(Viewport->Actor) )
 				Number = (INT)Cast<ACTVE_PlayerPawn>(Viewport->Actor)->GamePlayedTime;
 		}
-		debugf( TEXT("File name is: %s"), Name );
+		debugf( TEXT("File name is: %s"), *Name );
 		while( 1 )
 		{
-			TCHAR Temp[64];
-			appSprintf( Temp, TEXT("%i"), Number );
-			appSprintf( Filename, TEXT("%s\\%s-%s.dsa"), *GSys->SavePath, Name, Temp );
-			if( GFileManager->FileSize(Filename)<=0 )
+			Filename = GSys->SavePath + TEXT("\\") + Name + FString::Printf( TEXT("-%i.dsa"), Number );
+			if( GFileManager->FileSize(*Filename)<=0 )
 				break;
 			Number++;
 		}
@@ -1623,7 +1619,7 @@ void UGameEngine::SaveGame( const TCHAR* Position )
 	}
 	GLevel->CleanupDestroyed( 1 );
 	debugf( TEXT("Begin the save.") );
-	if( SavePackage( GLevel->GetOuter(), GLevel, 0, Filename, GLog ) )
+	if( SavePackage( GLevel->GetOuter(), GLevel, 0, *Filename, GLog ) )
 	{
 		// The hub stack is not saved with it.
 	}
