@@ -48,9 +48,18 @@ original game.
 Settings
 --------
 
-The game's own menus set what they always did. The newer settings are in
+The game's own menus set what they always did, and the color depth on the
+Video tab is 32-bit unless you choose 16. The newer settings are in
 System/DS9.ini, which the game writes on its first start; change them
-there while the game is not running, or in the game's settings overlay.
+there while the game is not running, on the Advanced tab of the options,
+or in the game's settings overlay.
+
+The Advanced tab, last in the options window, has the settings the overlay
+has, except the render device (the Video tab's Change button) and room
+reverb (the Audio tab). Each change is saved at once; the status bar at
+the bottom says what a setting does, and when a change takes effect if it
+isn't at once. A line drawn dim can't be changed yet, and its help says
+why: ambient occlusion, for one, needs the ray-traced shadows on.
 
 F7, or the gamepad's Back button (unless you have bound them to something
 else; in the console, SETTINGS), opens the settings overlay over the game,
