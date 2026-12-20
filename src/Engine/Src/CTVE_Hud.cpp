@@ -36,34 +36,25 @@ void ACTVE_Hud::execDrawLoadGameList( FFrame& Stack, RESULT_DECL )
 		TCHAR Seconds[8];
 
 		// Drop the extension.
-		appStrcpy( FileName, *File );
-		INT Dot = MAX_SAVE_NAME-1;
+		appStrncpy( FileName, *File, ARRAY_COUNT(FileName) );
+		FileName[ARRAY_COUNT(FileName)-1] = 0;
+		INT Dot = appStrlen( FileName );
 		INT j;
-		for( j=0; j<MAX_SAVE_NAME; j++ )
-		{
-			if( FileName[j]==0 )
-			{
-				Dot = j;
-				break;
-			}
+		for( j=0; FileName[j]; j++ )
 			if( FileName[j]=='.' )
 				Dot = j;
-		}
 		FileName[Dot] = 0;
 
 		// The name ends at the dash.
-		appStrcpy( Name, FileName );
+		appStrncpy( Name, FileName, ARRAY_COUNT(Name) );
+		Name[ARRAY_COUNT(Name)-1] = 0;
 		INT Dash = -1;
-		for( j=0; j<MAX_SAVE_NAME; j++ )
-		{
+		for( j=0; Name[j]; j++ )
 			if( Name[j]=='-' )
 				Dash = j;
-			if( Name[j]==0 )
-				break;
-		}
 		if( Dash > 0 )
 			Name[Dash] = 0;
-		for( j=0; j<MAX_SAVE_NAME; j++ )
+		for( j=0; Name[j]; j++ )
 			if( Name[j]=='_' )
 				Name[j] = ' ';
 
@@ -78,15 +69,9 @@ void ACTVE_Hud::execDrawLoadGameList( FFrame& Stack, RESULT_DECL )
 			if( Dash != -1 )
 			{
 				INT k = 0;
-				for( j=Dash+1; j<MAX_SAVE_NAME; j++ )
-				{
-					Seconds[k] = FileName[j];
-					k++;
-					if( k>=8 || FileName[j]==0 )
-						break;
-				}
-				if( k < 7 )
-					TimeText[k+1] = 0;
+				for( j=Dash+1; FileName[j] && k<(INT)ARRAY_COUNT(Seconds)-1; j++ )
+					Seconds[k++] = FileName[j];
+				Seconds[k] = 0;
 			}
 			else
 			{
