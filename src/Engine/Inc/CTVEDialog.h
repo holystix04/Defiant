@@ -96,8 +96,18 @@ struct FDialogPlaying
 		Ar << P.Line << P.ReturnTo << P.EndTime << P.Speaker;
 		if( Ar.Ver() > 71 )
 			Ar << P.Thread;
-		if( Ar.IsLoading() )
-			P.Sound = NULL;
+		// A saved game doesn't hold the sound: a line loaded from one goes on
+		// without it. Other archives see it, so that the garbage collector
+		// keeps the sound while the line plays; StopLine destroys it when the
+		// line ends, and a pointer the collector didn't see would be freed
+		// under it. The undo buffer writes and reads it the same way.
+		if( Ar.IsPersistent() )
+		{
+			if( Ar.IsLoading() )
+				P.Sound = NULL;
+		}
+		else
+			Ar << *(UObject**)&P.Sound;	// USound is only declared here.
 		return Ar;
 		unguard;
 	}
