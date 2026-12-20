@@ -2259,13 +2259,11 @@ UBOOL UObject::SavePackage( UObject* InOuter, UObject* Base, DWORD TopLevelFlags
 		Cast<UPackage>(InOuter)->PackageFlags |= PKG_AllowDownload;
 
 	// Write to a temporary file in the same directory first.
-	TCHAR TempFilename[256];
-	appStrcpy( TempFilename, Filename );
-	INT c = appStrlen(TempFilename);
-	while( c>0 && TempFilename[c-1]!=PATH_SEPARATOR[0] && TempFilename[c-1]!='/' && TempFilename[c-1]!=':' )
+	// (A string: a saved game's name can be as long as the player likes.)
+	INT c = appStrlen(Filename);
+	while( c>0 && Filename[c-1]!=PATH_SEPARATOR[0] && Filename[c-1]!='/' && Filename[c-1]!=':' )
 		c--;
-	TempFilename[c]=0;
-	appStrcat( TempFilename, TEXT("Save.tmp") );
+	FString TempFilename = FString(Filename).Left(c) + TEXT("Save.tmp");
 
 	GWarn->StatusUpdatef( 0, 0, LocalizeProgress(TEXT("Saving"),GPackage), Filename );
 	UBOOL Success = 0;
@@ -2298,7 +2296,7 @@ UBOOL UObject::SavePackage( UObject* InOuter, UObject* Base, DWORD TopLevelFlags
 	ULinkerSave* Linker = NULL;
 	try
 	{
-		Linker = new ULinkerSave( InOuter, TempFilename );
+		Linker = new ULinkerSave( InOuter, *TempFilename );
 
 		guard(TagImports);
 		for( FObjectIterator It; It; ++It )
@@ -2525,7 +2523,7 @@ UBOOL UObject::SavePackage( UObject* InOuter, UObject* Base, DWORD TopLevelFlags
 	}
 	catch( const TCHAR* Msg )
 	{
-		GFileManager->Delete( TempFilename );
+		GFileManager->Delete( *TempFilename );
 		Error->Logf( NAME_Warning, TEXT("%s"), Msg );
 	}
 	if( Linker )
@@ -2537,10 +2535,10 @@ UBOOL UObject::SavePackage( UObject* InOuter, UObject* Base, DWORD TopLevelFlags
 	if( Success )
 	{
 		// Replace the real file with the temporary one.
-		debugf( NAME_Log, TEXT("Moving '%s' to '%s'"), TempFilename, Filename );
-		if( !GFileManager->Move( Filename, TempFilename ) )
+		debugf( NAME_Log, TEXT("Moving '%s' to '%s'"), *TempFilename, Filename );
+		if( !GFileManager->Move( Filename, *TempFilename ) )
 		{
-			GFileManager->Delete( TempFilename );
+			GFileManager->Delete( *TempFilename );
 			GWarn->Logf( LocalizeError(TEXT("SaveWarning"),GPackage), Filename );
 			Success = 0;
 		}
