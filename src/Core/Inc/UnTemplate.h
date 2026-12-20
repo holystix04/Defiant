@@ -533,9 +533,8 @@ public:
 	INT AddItem( const T& Item )
 	{
 		guardSlow(TArray::AddItem);
-		checkSlow(!TTypeInfo<T>::DefinitelyNeedsDestructor());
-		INT Index=Add();
-		(*this)(Index)=Item;
+		INT Index = ArrayNum;
+		new( *this ) T( Item );
 		return Index;
 		unguardSlow;
 	}
@@ -691,8 +690,8 @@ public:
 	INT AddItem( const T& Item )
 	{
 		guardSlow(TTransArray::AddItem);
-		INT Index=Add();
-		(*this)(Index)=Item;
+		INT Index = this->ArrayNum;
+		new( *this ) T( Item );
 		return Index;
 		unguardSlow;
 	}
